@@ -7,15 +7,17 @@ on:
         description: 'Direct link to Recovery ROM zip file'
         required: true
       device_code:
-        description: 'Device codename (e.g. "nabu")'
+        description: 'Device codename (e.g. "taoyao")'
         required: true
-        default: 'nabu'
+        default: 'taoyao'
       rom_name:
-        description: 'ROM name (e.g. "DerpFest")'
+        description: 'ROM name (e.g. "Evolution X")'
         required: true
+        default: 'Evolution X'
       rom_maintainer:
         description: 'ROM maintainer'
         required: true
+        default: 'ammarbahtiarasli'
       android_ver:
         description: 'Android version'
         required: true
@@ -32,19 +34,19 @@ on:
       device_name:
         description: 'Device name'
         required: true
-        default: 'Xiaomi Pad 5'
+        default: 'Xiaomi 12 Lite 5G'
       security_patch_date:
-        description: 'Security patch level date (e.g. "01 Dec 2025")'
+        description: 'Security patch level date (e.g. "01 Dec 2026")'
         required: true
-        default: '01 Dec 2025'
+        default: '01 Dec 2026'
       rom_version:
         description: 'build identifier/ROM version'
         required: true
-        default: 'v16.0-20251107-nabu-UNOFFICIAL-Stable'
+        default: 'EvolutionX-17.0-20261227-taoyao-12.6-Official'
       root_type:
         description: 'Select root method present in ROM'
         required: true
-        default: 'KernelSu Next v3.3.0'
+        default: 'No Root'
         type: choice
         options:
           - KernelSu Next v3.3.0
@@ -70,13 +72,17 @@ on:
           - 'Yes'
           - 'No'
       install_twrp:
-        description: 'Integrate TWRP? (ONLY if kernel supports it! Else bootloop to fastboot)'
+        description: 'Integrate OrangeFox R12.9 (taoyao) into vendor_boot.img?'
         required: true
         default: 'No'
         type: choice
         options:
           - 'Yes'
           - 'No'
+      recovery_zip_url:
+        description: 'OrangeFox taoyao zip URL (used only when install_twrp is Yes)'
+        required: false
+        default: 'https://sourceforge.net/projects/ammarbahtiarasli/files/recovery/OrangeFox/OrangeFox-R12.9_A16-Stable-20261203-taoyao.zip/download'
 
 jobs:
   Forge-Auto-Installer:
@@ -207,7 +213,7 @@ jobs:
           #
           
           # ================================ Configurations ================================         
-          DEVICE_CODE="${{ github.event.inputs.device_code }}" # Device codename (must match your target device, e.g. "nabu" for Xiaomi Pad 5)
+          DEVICE_CODE="${{ github.event.inputs.device_code }}" # Device codename (must match your target device, e.g. "taoyao" for Xiaomi 12 Lite 5G)
           ROM_NAME="${{ github.event.inputs.rom_name }}" # The name of the ROM you're flashing
           ROM_MAINTAINER="${{ github.event.inputs.rom_maintainer }}" # Name or handle of the ROM maintainer
           ANDROID_VER="${{ github.event.inputs.android_ver }}" # Android version
@@ -251,6 +257,8 @@ jobs:
           echo "Created input/autoinstaller.conf"
 
       - name: Run Auto-Installer Forge script
+        env:
+          RECOVERY_ZIP_URL: ${{ github.event.inputs.recovery_zip_url }}
         run: |
           cat input/autoinstaller.conf
           chmod +x ./auto_installer.sh
