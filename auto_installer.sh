@@ -290,13 +290,26 @@ patch_twrp_recovery() {
     fi
 
     cd "$WORK_FOX" || { cd "$ORIGINAL_DIR"; $BIN_DIR/busybox rm -rf "$WORK_ROOT"; return 0; }
-    $CPIO_BIN -idm < "$WORK_ROOT/fox_ramdisk.cpio" > /dev/null 2>&1 || true
+    if ! $CPIO_BIN -idm < "$WORK_ROOT/fox_ramdisk.cpio" > "$WORK_ROOT/fox_cpio.log" 2>&1; then
+        log "[WARNING] Failed to extract OrangeFox ramdisk.cpio, keeping original vendor_boot..."
+        cd "$ORIGINAL_DIR"
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+        return 0
+    fi
 
     cd "$WORK_ORIG" || { cd "$ORIGINAL_DIR"; $BIN_DIR/busybox rm -rf "$WORK_ROOT"; return 0; }
-    $CPIO_BIN -idm < "$WORK_VENDOR/ramdisk.cpio" > /dev/null 2>&1 || true
+    if ! $CPIO_BIN -idm < "$WORK_VENDOR/ramdisk.cpio" > "$WORK_ROOT/orig_cpio.log" 2>&1; then
+        log "[WARNING] Failed to extract ROM vendor_boot ramdisk.cpio, keeping original vendor_boot..."
+        cd "$ORIGINAL_DIR"
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+        return 0
+    fi
 
     for entry in first_stage_ramdisk lib/modules vendor/lib/modules; do
-        if [ -e "$WORK_ORIG/$entry" ]; then
+        if [ -d "$WORK_ORIG/$entry" ]; then
+            $BIN_DIR/busybox mkdir -p "$WORK_FOX/$entry"
+            $BIN_DIR/busybox cp -af "$WORK_ORIG/$entry/." "$WORK_FOX/$entry/"
+        elif [ -e "$WORK_ORIG/$entry" ]; then
             $BIN_DIR/busybox mkdir -p "$WORK_FOX/$(dirname "$entry")"
             $BIN_DIR/busybox cp -af "$WORK_ORIG/$entry" "$WORK_FOX/$entry"
         fi
@@ -308,7 +321,12 @@ patch_twrp_recovery() {
     done
 
     cd "$WORK_FOX" || { cd "$ORIGINAL_DIR"; $BIN_DIR/busybox rm -rf "$WORK_ROOT"; return 0; }
-    find . -mindepth 1 | $CPIO_BIN -o -H newc > "$WORK_VENDOR/ramdisk.cpio" 2>/dev/null
+    if ! find . -mindepth 1 | $CPIO_BIN -o -H newc > "$WORK_VENDOR/ramdisk.cpio" 2>"$WORK_ROOT/repack_cpio.log"; then
+        log "[WARNING] Failed to build merged OrangeFox ramdisk.cpio, keeping original vendor_boot..."
+        cd "$ORIGINAL_DIR"
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+        return 0
+    fi
 
     cd "$WORK_VENDOR" || { cd "$ORIGINAL_DIR"; $BIN_DIR/busybox rm -rf "$WORK_ROOT"; return 0; }
     if ! "$MAGISKBOOT" repack "$VENDOR_BOOT_IMG" "$WORK_VENDOR/new-vendor_boot.img" > "$WORK_ROOT/repack.log" 2>&1 || [ ! -s "$WORK_VENDOR/new-vendor_boot.img" ]; then
@@ -331,154 +349,6 @@ patch_twrp_recovery() {
     log "[SUCCESS] OrangeFox R12.9 integrated into vendor_boot.img ($NEW_SIZE / $MAX_VBOOT_SIZE bytes). boot.img untouched."
     cd "$ORIGINAL_DIR"
     $BIN_DIR/busybox rm -rf "$WORK_ROOT" "$OFOX_ZIP"
-    return 0
-    TWRP_RAMDISK_PATH="$BIN_DIR/ramdisk.cpio"
-    
-    log "[INFO] Downloading TWRP Ramdisk..."
-    download_with_fallback \
-        "$BASE_URL/files/ramdisk.cpio" \
-        "$BASE_URL/files/ramdisk.cpio" \
-        "$TWRP_RAMDISK_PATH" \
-        "ramdisk.cpio"
-
-    if [ ! -f "$TWRP_RAMDISK_PATH" ]; then
-        log "[WARNING] Ramdisk download failed, Skipping TWRP integration..."
-        return 0
-    fi
-
-    log "[INFO] Starting TWRP Ramdisk Integration..."
-    local BOOT_IMG="$TARGET_DIR/images/boot.img"
-    local VENDOR_BOOT_IMG="$TARGET_DIR/images/vendor_boot.img"
-    local WORK_ROOT="$TARGET_DIR/twrp_patch_work"
-    local WORK_BOOT="$WORK_ROOT/boot"
-    local WORK_VENDOR="$WORK_ROOT/vendor"
-
-    if [ -z "$MAGISKBOOT" ] || [ ! -f "$MAGISKBOOT" ]; then
-        MAGISKBOOT="$MAGISK_DIR/assets/magiskboot"
-    fi
-    $BIN_DIR/busybox mkdir -p "$WORK_BOOT" "$WORK_VENDOR"
-    
-
-    log "[INFO] Patching boot.img with TWRP ramdisk..."
-    if ! cd "$WORK_BOOT"; then log "[ERROR] Work dir error, Skipping..."; return 0; fi
-    
-    "$MAGISKBOOT" unpack "$BOOT_IMG" > unpack.log 2>&1
-    if [ ! -f "kernel" ]; then
-         log "[WARNING] Failed to unpack boot.img, Skipping TWRP..."
-         cd "$ORIGINAL_DIR"
-         $BIN_DIR/busybox rm -rf "$WORK_ROOT"
-         return 0
-    fi
-
-    $BIN_DIR/busybox rm -f "ramdisk.cpio"
-    $BIN_DIR/busybox cp "$TWRP_RAMDISK_PATH" "ramdisk.cpio"
-    "$MAGISKBOOT" repack "$BOOT_IMG" > repack.log 2>&1
-    
-    if [ -f "new-boot.img" ]; then
-        $BIN_DIR/busybox mv "new-boot.img" "twrp-boot.img"
-        log "[INFO] boot.img patched successfully (will do vendor_boot patch now)..."
-    else
-        log "[WARNING] Failed to repack boot.img, Skipping TWRP..."
-        cd "$ORIGINAL_DIR"
-        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
-        return 0
-    fi
-
-
-    log "[INFO] Patching vendor_boot.img fstab..."
-    if ! cd "$WORK_VENDOR"; then log "[ERROR] Work dir error, Skipping..."; return 0; fi
-    
-    "$MAGISKBOOT" unpack "$VENDOR_BOOT_IMG" > unpack.log 2>&1
-    if [ ! -f "ramdisk.cpio" ]; then
-         log "[WARNING] Failed to unpack vendor_boot.img, Skipping Vendor patch..."
-         cd "$ORIGINAL_DIR"
-         $BIN_DIR/busybox rm -rf "$WORK_ROOT"
-         return 0
-    fi
-    
-    $BIN_DIR/busybox mkdir -p ramdisk_contents
-    cd ramdisk_contents
-    
-    # Use system cpio if available, fallback to busybox
-    if command -v cpio >/dev/null 2>&1; then
-        cpio -idm < ../ramdisk.cpio 2> ../cpio_err.log
-    else
-        $BIN_DIR/busybox cpio -idm < ../ramdisk.cpio 2> ../cpio_err.log
-    fi
-    
-    # Filter out harmless warnings
-    grep -vE "cpio: .: File exists|[0-9]+ blocks" ../cpio_err.log > ../cpio_filtered_err.log
-    if [ -s "../cpio_filtered_err.log" ]; then
-         log "[WARNING] Real extraction errors found in vendor ramdisk, Skipping Vendor patch..."
-         cd "$ORIGINAL_DIR"
-         $BIN_DIR/busybox rm -rf "$WORK_ROOT"
-         return 0
-    fi
-    
-    $BIN_DIR/busybox mkdir -p first_stage_ramdisk
-    fstab_file=$(find . -type f -name "fstab.qcom" -not -path "./first_stage_ramdisk/*" | head -n 1)
-    if [ -z "$fstab_file" ]; then
-        log "[INFO] fstab.qcom not found outside, Searching inside first_stage_ramdisk..."
-        fstab_file=$(find ./first_stage_ramdisk -type f -name "fstab.qcom" | head -n 1)
-    else
-        log "[INFO] Deleting any fstab.qcom files inside first_stage_ramdisk..."
-        if [ -d "first_stage_ramdisk" ]; then
-            find first_stage_ramdisk -type f -name "fstab.qcom" -exec rm -v {} \; > /dev/null 2>&1
-        fi
-    fi
-    
-    if [ -n "$fstab_file" ]; then
-        mv "$fstab_file" first_stage_ramdisk/
-        log "[INFO] Moved $fstab_file to first_stage_ramdisk/"
-    else
-        log "[INFO] No fstab.qcom found — generating default..."
-        cat > first_stage_ramdisk/fstab.qcom <<'EOF'
-#<src>                                                 <mnt_point>            <type>  <mnt_flags and options>                            <fs_mgr_flags>
-system                                                  /system                erofs   ro                                                   wait,slotselect,avb=vbmeta_system,logical,first_stage_mount,avb_keys=/avb/q-gsi.avbpubkey:/avb/r-gsi.avbpubkey:/avb/s-gsi.avbpubkey
-system                                                  /system                ext4    ro,barrier=1,discard                                 wait,slotselect,avb=vbmeta_system,logical,first_stage_mount,avb_keys=/avb/q-gsi.avbpubkey:/avb/r-gsi.avbpubkey:/avb/s-gsi.avbpubkey
-system_ext                                              /system_ext            erofs   ro                                                   wait,slotselect,avb=vbmeta_system,logical,first_stage_mount
-system_ext                                              /system_ext            ext4    ro,barrier=1,discard                                 wait,slotselect,avb=vbmeta_system,logical,first_stage_mount
-product                                                 /product               erofs   ro                                                   wait,slotselect,avb=vbmeta_system,logical,first_stage_mount
-product                                                 /product               ext4    ro,barrier=1,discard                                 wait,slotselect,avb=vbmeta_system,logical,first_stage_mount
-vendor                                                  /vendor                erofs   ro                                                   wait,slotselect,avb,logical,first_stage_mount
-vendor                                                  /vendor                ext4    ro,barrier=1,discard                                 wait,slotselect,avb,logical,first_stage_mount
-odm                                                     /odm                   erofs   ro                                                   wait,slotselect,avb,logical,first_stage_mount
-odm                                                     /odm                   ext4    ro,barrier=1,discard                                 wait,slotselect,avb,logical,first_stage_mount
-mi_ext                                                  /mnt/vendor/mi_ext     ext4    ro,barrier=1,discard                                 wait,slotselect,avb=vbmeta,logical,first_stage_mount,nofail
-mi_ext                                                  /mnt/vendor/mi_ext     erofs   ro                                                   wait,slotselect,avb=vbmeta,logical,first_stage_mount,nofail
-/dev/block/by-name/metadata                             /metadata              ext4    noatime,nosuid,nodev,discard                         wait,check,formattable,wrappedkey,first_stage_mount
-/dev/block/bootdevice/by-name/boot                      /boot                  emmc    defaults                                             recoveryonly
-/dev/block/bootdevice/by-name/userdata                  /data                  f2fs    noatime,nosuid,nodev,discard,reserve_root=32768,resgid=1065,fsync_mode=nobarrier,inlinecrypt     latemount,wait,check,formattable,fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized+wrappedkey_v0,metadata_encryption=aes-256-xts:wrappedkey_v0,keydirectory=/metadata/vold/metadata_encryption,quota,reservedsize=128M,checkpoint=fs
-/dev/block/bootdevice/by-name/modem                     /vendor/firmware_mnt   vfat    ro,shortname=lower,uid=1000,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0 wait,slotselect
-/dev/block/bootdevice/by-name/dsp                       /vendor/dsp            ext4    ro,nosuid,nodev,barrier=1                            wait,slotselect
-/dev/block/bootdevice/by-name/persist                   /mnt/vendor/persist    ext4    noatime,nosuid,nodev,barrier=1                       wait,check
-/dev/block/bootdevice/by-name/bluetooth                 /vendor/bt_firmware    vfat    ro,shortname=lower,uid=1002,gid=3002,dmask=227,fmask=337,context=u:object_r:bt_firmware_file:s0 wait,slotselect
-/dev/block/bootdevice/by-name/misc                      /misc                  emmc    defaults                                             defaults
-/devices/platform/soc/*.ssusb/*.dwc3/xhci-hcd.*.auto* auto                   auto    defaults                                             wait,voldmanaged=usbotg:auto
-EOF
-    fi
-
-    find . -mindepth 1 ! -path './first_stage_ramdisk' ! -path './first_stage_ramdisk/*' -exec rm -rf {} +
-    if command -v cpio >/dev/null 2>&1; then
-        find . -mindepth 1 | cpio -o -H newc > ../new_ramdisk.cpio 2>/dev/null
-    else
-        find . -mindepth 1 | $BIN_DIR/busybox cpio -o -H newc > ../new_ramdisk.cpio 2>/dev/null
-    fi
-    cd "$WORK_VENDOR"
-    $BIN_DIR/busybox mv new_ramdisk.cpio ramdisk.cpio
-    "$MAGISKBOOT" repack "$VENDOR_BOOT_IMG" > repack.log 2>&1
-    
-    if [ -f "new-boot.img" ]; then
-        $BIN_DIR/busybox mv "new-boot.img" "$VENDOR_BOOT_IMG"
-        $BIN_DIR/busybox mv "$WORK_BOOT/twrp-boot.img" "$BOOT_IMG"
-        log "[SUCCESS] boot.img and vendor_boot.img patched successfully."
-    else
-        log "[WARNING] Failed to repack vendor_boot.img. Skipping (Original files untouched)."
-        return 0
-    fi
-
-    $BIN_DIR/busybox rm -rf "$WORK_ROOT"
-    cd "$ORIGINAL_DIR"
     return 0
 }
 
@@ -516,7 +386,7 @@ patch_magisk_boot() {
     # Keep Magisk's own preinit-device detection (do not hardcode nabu's "sda19" for taoyao)
     log "[INFO] Leaving PREINITDEVICE auto-detection enabled for taoyao."
 
-    "$MAGISK_DIR/assets/boot_patch.sh" "$TARGET_DIR/images/boot.img"
+    (cd "$MAGISK_DIR/assets" && ./boot_patch.sh "$TARGET_DIR/images/boot.img")
 
     if [ -f "$MAGISK_DIR/assets/new-boot.img" ]; then
         $BIN_DIR/busybox cp "$MAGISK_DIR/assets/new-boot.img" "$TARGET_DIR/images/magisk_boot.img"
@@ -1207,9 +1077,9 @@ else
     echo -e "\nUsing default $CONF_FILE"
 fi
 
-extract_magisk_tools "Magisk_v30.7.apk"
+extract_magisk_tools "Magisk_v30.7.apk" || { log "[ERROR] Failed to extract Magisk tools!"; exit 1; }
 patch_twrp_recovery "$2"
-patch_magisk_boot "Magisk_v30.7.apk"
+patch_magisk_boot "Magisk_v30.7.apk" || { log "[ERROR] Magisk boot patching failed! Exiting so package is not incomplete."; exit 1; }
 
 IMAGES_DIR="$TARGET_DIR/images"
 
@@ -1241,18 +1111,22 @@ log "[INFO] Detecting build date..."
 if [ "$IS_FASTBOOT_ROM" -eq 1 ]; then
     log "[INFO] Fastboot ROM detected. Reading ZIP metadata..."
     raw_date=$($BIN_DIR/7zzs l "$SELECTED_ZIP_FILE" | grep "super.img" | head -n 1 | awk '{print $1}')
-    parsed_build_date=$($BIN_DIR/busybox date -d "$raw_date" +"%d %b %Y")
+    parsed_build_date=$($BIN_DIR/busybox date -d "$raw_date" +"%d %b %Y" 2>/dev/null || true)
     echo -e "Parsed date (Metadata): $parsed_build_date"
 
 else
     log "[INFO] Extracting build date from ROM..\n"
     raw_build_date=$($BIN_DIR/busybox strings "$TARGET_DIR/images/super.img" | grep -m 1 'build.date=' | cut -d'=' -f2)
     parsed_input=$(echo "$raw_build_date" | $BIN_DIR/busybox sed -E 's/ [A-Z]{3} / /')
-    parsed_build_date=$($BIN_DIR/busybox date -d "$parsed_input" -D "%a %b %d %T %Y" +"%d %b %Y")
+    parsed_build_date=$($BIN_DIR/busybox date -d "$parsed_input" -D "%a %b %d %T %Y" +"%d %b %Y" 2>/dev/null || true)
     echo -e "Parsed date: $parsed_build_date"
 fi
 
-update_field "BUILD_DATE" "Build date" "$parsed_build_date"
+if [ -n "$parsed_build_date" ]; then
+    update_field "BUILD_DATE" "Build date" "$parsed_build_date"
+else
+    log "[WARNING] Could not parse build date from ROM; keeping BUILD_DATE from config."
+fi
 
 log "[SUCCESS] Auto-Installer-Forge files processing finished!\n"
 
