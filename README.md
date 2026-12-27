@@ -1,108 +1,95 @@
-# ⚡ Auto-Installer-Forge
-### An automated tool that processes Android Recovery ROMs containing `payload.bin`, converts them into a ready-to-flash easily in fastboot or recovery mode.
+# ⚡ Auto-Installer-Forge (`taoyao`)
+
+### Mengubah ROM AOSP `taoyao` (Xiaomi 12 Lite 5G) berbasis `payload.bin` (sideload-only) menjadi paket **Hybrid** yang siap di-flash lewat **Fastboot** maupun **Recovery**.
+
+> Fork khusus **`taoyao`** dari [ArKT-7/Auto-Installer-Forge](https://github.com/ArKT-7/Auto-Installer-Forge). Seluruh aset & jalur `nabu` (`fw.zip`, `ramdisk.cpio`, `port/`, `sda19`) telah dihapus agar aman untuk Xiaomi 12 Lite 5G.
 
 ---
 
-## 🌟 Overview
+## ✨ Fitur Utama
 
-#### It generates a fully automated installation package with custom flasher scripts for flashing easily in Fastboot or Recovery mode which works on Linux, Windows, or any Android recovery (with or without a PC) also Includes root selection and format/update options on the go... 😎
-
----
-## 🔁 Automated Builds via GitHub Actions
-
-### ✨ Easiest Method (No Local Setup Required) to Build an auto-installer package automatically using the GitHub Actions [workflow](https://github.com/ArKT-7/Auto-Installer-Forge/actions/workflows/forge-auto-installer.yml)
-
-### 🤔 How to Use:
-
-1. **Fork this repository** (required for Actions access)
-2. **Go to**: [`Actions`](https://github.com/ArKT-7/Auto-Installer-Forge/actions) tab → [`Forge Auto-Installer zip`](https://github.com/ArKT-7/Auto-Installer-Forge/actions/workflows/forge-auto-installer.yml) workflow
-3. Click, **Run workflow** then **Fill in the form** with your ROM details
-4. Now, Click on **Run workflow in bottom** and **Wait for completion**: ~5-8 minutes depending on ROM size
-5. **Download artifact**: Your `<rom>_FASTBOOT_RECOVERY.zip` from the workflow run
-6. **Usage: how to flash via fastboot or recovery [`see below for instructions...`](https://github.com/ArKT-7/Auto-Installer-Forge/tree/main#-how-to-use-the-generated-auto-installer-zip)**
+- **Payload-only (`payload.bin`) → Hybrid (Fastboot + Recovery)**
+  - Mode Fastboot ROM lama diblokir agar tidak mem-flash firmware yang salah.
+- **Layout partisi asli `taoyao`** (sesuai `Evolution-X-Devices/device_xiaomi_taoyao` branch `bka`):
+  - `super`: `9126805504` bytes
+  - Dynamic partition group: `qti_dynamic_partitions_a` / `qti_dynamic_partitions_b` (`9122611200` bytes, `--virtual-ab`)
+  - Partisi yang di-flash: `boot`, `dtbo`, `vendor_boot`, `vbmeta`, `vbmeta_system`, `super`
+  - UFS block path: `/dev/block/platform/soc/1d84000.ufshc/by-name`
+  - Partisi `cust` hanya di-unmount/format saat Clean Flash jika block device tersedia
+- **Opsional integrasi OrangeFox R12.9 ke `vendor_boot.img`**
+  - Menggabungkan `first_stage_ramdisk`, `fstab.*`, `lib/modules`, dan `vendor/lib/modules` milik ROM di atas ramdisk OrangeFox, sambil menjaga `dtb`, `header`, dan batas ukuran `96 MB` (`100663296` bytes).
+  - `boot.img` tetap utuh.
+- **Magisk `magisk_boot.img` otomatis** (tanpa hardcode `PREINITDEVICE="sda19"`).
 
 ---
 
-## 💀 Build using your own device
+## 🔁 Build via GitHub Actions (Paling Mudah)
 
-### 🐧 Linux (best...)
+1. Buka tab [**Actions**](https://github.com/adrnsyhmstfa/Auto-Installer-Forge/actions) → [**Forge Auto-Installer zip**](https://github.com/adrnsyhmstfa/Auto-Installer-Forge/actions/workflows/forge-auto-installer.yml).
+2. Klik **Run workflow**, lalu isi:
+   - `rom_zip_url`: **direct link** ke file `.zip` ROM berisi `payload.bin` (mis. **Pixeldrain**, **SourceForge**, atau CDN direct download — link halaman HTML / **Gofile** tidak didukung oleh `curl` di CI).
+   - `device_code`: `taoyao`
+   - `device_name`: `Xiaomi 12 Lite 5G`
+   - `rom_name`, `rom_maintainer`, `android_ver`, `security_patch_date`, `rom_version`
+   - `install_twrp`: pilih `Yes` untuk menyatukan **OrangeFox R12.9** ke `vendor_boot.img` (default URL diambil dari `recovery_zip_url`), atau `No` untuk memakai recovery bawaan ROM.
+3. Klik **Run workflow** dan tunggu selesai.
+4. Unduh artifact `<rom>_FASTBOOT_RECOVERY` dari halaman hasil run.
 
-**Copy and paste in your Linux `terminal`:**
+---
+
+## 💻 Build Lokal
+
+### 🐧 Linux
 
 ```bash
-cd && mkdir -p ~/Auto-Installer-Forge && cd ~/Auto-Installer-Forge && curl -sSL -o auto_installer.sh https://raw.githubusercontent.com/arkt-7/Auto-Installer-Forge/main/auto_installer.sh && chmod +x auto_installer.sh && ./auto_installer.sh
-```
-
-### 🤖 Android Shell (ARM64)
-
-**For `Termux` or ADB `shell` with root access:**
-
-```bash
-su -c "cd / && mkdir -p /tmp/Auto-Installer-Forge && cd /tmp/Auto-Installer-Forge && curl -sSL -o auto_installer https://raw.githubusercontent.com/arkt-7/Auto-Installer-Forge/main/auto_installer && chmod +x auto_installer && ./auto_installer"
+git clone https://github.com/adrnsyhmstfa/Auto-Installer-Forge.git
+cd Auto-Installer-Forge
+chmod +x auto_installer.sh
+bash ./auto_installer.sh /path/ke/ROM.zip
 ```
 
 ### 🪟 Windows (PowerShell)
 
-**Copy and paste in `Windows Terminal` or `PowerShell`:**
-
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "irm https://raw.githubusercontent.com/arkt-7/Auto-Installer-Forge/main/auto_installer.ps1 -OutFile auto_installer.ps1; .\auto_installer.ps1"
+git clone https://github.com/adrnsyhmstfa/Auto-Installer-Forge.git
+cd Auto-Installer-Forge
+.\auto_installer.ps1
+```
+
+### 🤖 Android Shell (ARM64 / Root)
+
+```bash
+su -c "cd / && mkdir -p /tmp/Auto-Installer-Forge && cd /tmp/Auto-Installer-Forge && curl -sSL -o auto_installer https://raw.githubusercontent.com/adrnsyhmstfa/Auto-Installer-Forge/main/auto_installer && chmod +x auto_installer && ./auto_installer"
 ```
 
 ---
 
-## 💡 Important Notes
+## ⚡ Cara Flash Paket Hybrid
 
-- **Auto Magisk boot patching** & **TWRP ramdisk integration** are supported on the **Workflow builder, Linux, Android, and Windows scripts**
-- **Currently Tested: Xiaomi Pad 5 (***`nabu`***)**
-- ***`Other devices:`*** **Use at your own risk** — report results via [**Issues**](https://github.com/ArKT-7/Auto-Installer-Forge/issues)
-- **Help in expand**: Successfully used on another device? [**Submit a PR**](https://github.com/ArKT-7/Auto-Installer-Forge/pulls) with device info
+### Opsi 1: Fastboot (Dengan PC)
 
----
+1. Boot `taoyao` ke mode **Fastboot** (`Power + Volume Down`), hubungkan ke PC.
+2. Ekstrak hasil artifact.
+3. Jalankan script sesuai OS:
+   - **Windows:**
+     - `install_<rom>_windows.bat` *(clean flash / hapus data)*
+     - `update_<rom>_windows.bat` *(update / simpan data)*
+   - **Linux:**
+     - `bash ./install_<rom>_linux.sh` *(clean flash / hapus data)*
+     - `bash ./update_<rom>_linux.sh` *(update / simpan data)*
+4. Ikuti instruksi di layar. Script memverifikasi `product == taoyao` dan bootloader `unlocked == yes`.
 
-## ⚡ How to Use the Generated Auto-Installer Zip:
----
-### Option 1: Using Fastboot (With PC):
+### Opsi 2: Recovery (Tanpa PC)
 
-- Reboot your device to Fastboot mode
-- Connect to your PC via USB
-- Extract the auto-installer zip
-
-**For Windows:**
-- **Double-click and run:**
-  - **`install_<rom>_windows.bat`** ***(first-time install/with data format)***
-  - **`update_<rom>_windows.bat`** ***(update without data format)***
-- **Follow on-screen instructions**
-
-**For Linux:**
-- **Open terminal and run:**
-  - **`bash ./install_<rom>_linux.sh`** ***(first-time install/with data format)***
-  - **`bash ./update_<rom>_linux.sh`** ***(update without data format)***
-- **Follow on-screen instructions**
----
-### Option 2: Using Recovery (On Device, No PC Required):
-
-- Transfer the auto-installer zip to your device
-- Boot into TWRP/PBRP or any recovery
-- Select **Install** → choose the zip file → flash
-- Reboot when finished (or wait if it reboots automatically)
-
+1. Salin ZIP hasil paket ke penyimpanan perangkat (atau gunakan `adb sideload`).
+2. Boot ke Recovery (OrangeFox / TWRP).
+3. Flash ZIP → pilih opsi **Dirty / Clean Flash** dan **Root** dengan tombol Volume.
+4. Reboot setelah selesai.
 
 ---
 
-## ❤️ Support My Work
+## 🙏 Kredit
 
-If you find this project helpful, consider supporting my work!
-
-<p align="left">
-  <a href="https://www.buymeacoffee.com/ArKT" target="_blank">
-    <img src="https://github.com/ArKT-7/Temp-files/blob/main/assets/buymecoffee.png" alt="Buy Me A Coffee" style="height: 60px !important; width: 217px !important;">
-  </a>
-  <a href="https://www.paypal.me/arkt7" target="_blank">
-    <img src="https://github.com/ArKT-7/Temp-files/blob/main/assets/Paypal.png" alt="Donate with PayPal" style="height: 60px !important; width: 217px !important;">
-  </a>
-</p>
-
----
-
-### 🎉 Enjoy Forging Auto-Installer Zips...
+- Upstream tool: [ArKT-7/Auto-Installer-Forge](https://github.com/ArKT-7/Auto-Installer-Forge)
+- Device tree referensi `taoyao`: `Evolution-X-Devices/device_xiaomi_taoyao` (`bka`)
+- OrangeFox Recovery `taoyao`: `ammarbahtiarasli`
