@@ -353,46 +353,7 @@ function Download-WithFallback {
     }
 }
 
-# to extract magiskboot and libs
-function Extract-MagiskTools {
-    param (
-        [string]$ApkPath
-    )
-    log "[INFO] Extracting Magisk tools..." DarkCyan
-    if (Test-Path $magiskDir) {
-        Remove-Item -Path $magiskDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    $null = New-Item -Path $magiskDir -ItemType Directory -Force
-
-    # extarct only assets and lib folders
-    & $sevenZipPath x $ApkPath "assets\*" "lib\*" "-o$magiskDir" -y > $null 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        log "[ERROR] Failed to unzip Magisk APK" Red
-        return $false
-    }
-
-    $assetsDir = Join-Path $magiskDir "assets"
-    $archDir = "arm64-v8a"
-    $armLibDir = Join-Path $magiskDir "lib\$archDir"
-    if (Test-Path $armLibDir) {
-        foreach ($so in (Get-ChildItem -Path $armLibDir -Filter *.so)) {
-            if ($so.Name -match '^lib(.*)\.so$') {
-                Move-Item -Path $so.FullName -Destination (Join-Path $assetsDir $matches[1]) -Force
-            }
-        }
-    } else {
-        log "[ERROR] Library folder not found for $archDir" Red
-        return $false
-    }
-    Copy-Item -Path $magiskbootPath -Destination (Join-Path $assetsDir "magiskboot.exe") -Force
-    $cyg = Join-Path $binsDir "cygwin1.dll"
-    if (Test-Path $cyg) {
-        Copy-Item -Path $cyg -Destination (Join-Path $assetsDir "cygwin1.dll") -Force
-    }
-    return $true
-}
-
-# to patch boot and vendor_boot for TWRP
+# Merge OrangeFox R12.9 (taoyao) into vendor_boot.img using in-place magiskboot cpio
 function Patch-TwrpRecovery {
     param (
         [string]$ConfArg,
@@ -401,12 +362,12 @@ function Patch-TwrpRecovery {
     )
     $installTwrp = ""
     if (-not [string]::IsNullOrEmpty($ConfArg) -and (Test-Path $ConfArg)) {
-        $m = Select-String -Path $ConfArg -Pattern '^INSTALL_TWRP=([01])'
-        if ($m) { $installTwrp = $m.Matches[0].Groups[1].Value }
+        $m = Select-String -Path $ConfArg -Pattern '^(INSTALL_ORANGEFOX|INSTALL_TWRP)=([01])' | Select-Object -Last 1
+        if ($m) { $installTwrp = $m.Matches[0].Groups[2].Value }
     }
 
     if ([string]::IsNullOrEmpty($installTwrp)) {
-        print "`nDo you want to integrate a Custom Recovery (TWRP) Ramdisk (Ensure kernel supports it)"
+        print "`nDo you want to integrate OrangeFox Recovery R12.9 (taoyao) into vendor_boot.img?"
         print "1) Yes"
         print "2) No"
         do {
@@ -418,34 +379,46 @@ function Patch-TwrpRecovery {
     }
 
     if ($installTwrp -ne "1") { return }
+
     $ofoxUrl = if ($env:RECOVERY_ZIP_URL) { $env:RECOVERY_ZIP_URL } else { "https://sourceforge.net/projects/ammarbahtiarasli/files/recovery/OrangeFox/OrangeFox-R12.9_A16-Stable-20261203-taoyao.zip/download" }
     $ofoxZip = Join-Path $binsDir "orangefox_taoyao.zip"
     $vbootImg = Join-Path $ImagesDir "vendor_boot.img"
-    $workRoot = Join-Path $TargetFolder "ofox_patch_work"
+    $workRoot = Join-Path $binsDir "ofox_patch_work"
     $workVendor = Join-Path $workRoot "vendor"
-    $workFox = Join-Path $workRoot "fox"
-    $workOrig = Join-Path $workRoot "orig_ramdisk"
-    $maxVbootSize = 100663296 # 96 MB (BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE for taoyao)
+    $workExt = Join-Path $workRoot "ext"
+    [long]$maxVbootSize = 100663296L # 96 MB (BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE for taoyao)
 
     if (-not (Test-Path $vbootImg)) {
         log "[WARNING] vendor_boot.img not found, skipping OrangeFox integration..." Yellow
         return
     }
     if (-not (Test-Path $magiskbootPath)) {
-        log "[WARNING] magiskboot not found, skipping OrangeFox integration..." Yellow
+        log "[WARNING] magiskboot.exe not found at $magiskbootPath, skipping OrangeFox integration..." Yellow
         return
     }
 
     log "[INFO] Downloading OrangeFox Recovery (taoyao)..." DarkCyan
-    try {
-        Invoke-WebRequest -Uri $ofoxUrl -OutFile $ofoxZip -UseBasicParsing
-    } catch {
-        log "[WARNING] Failed to download OrangeFox zip: $($_.Exception.Message). Skipping recovery integration..." Yellow
+    $dlOk = $false
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        try {
+            Invoke-WebRequest -Uri $ofoxUrl -OutFile $ofoxZip -UseBasicParsing
+            if ((Test-Path $ofoxZip) -and (Get-Item $ofoxZip).Length -gt 0) {
+                $dlOk = $true
+                break
+            }
+        } catch {
+            log "[WARNING] Download attempt $attempt/3 failed: $($_.Exception.Message)" Yellow
+            Start-Sleep -Seconds 3
+        }
+    }
+    if (-not $dlOk) {
+        log "[WARNING] Failed to download OrangeFox zip, skipping recovery integration..." Yellow
+        Remove-Item $ofoxZip -Force -ErrorAction SilentlyContinue
         return
     }
 
     if (Test-Path $workRoot) { Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue }
-    $null = New-Item -Path $workVendor, $workFox, $workOrig -ItemType Directory -Force
+    $null = New-Item -Path $workVendor, $workExt -ItemType Directory -Force
 
     log "[INFO] Extracting fox_vendor_ramdisk.cpio.gz..." DarkCyan
     & $sevenZipPath e $ofoxZip "fox_vendor_ramdisk.cpio.gz" "-o$workRoot" -y > $null
@@ -453,15 +426,15 @@ function Patch-TwrpRecovery {
     $foxCpio = Join-Path $workRoot "fox_ramdisk.cpio"
     if (-not (Test-Path $foxGz) -or (Get-Item $foxGz).Length -eq 0) {
         log "[WARNING] fox_vendor_ramdisk.cpio.gz not found in recovery zip, skipping..." Yellow
-        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item $workRoot, $ofoxZip -Recurse -Force -ErrorAction SilentlyContinue
         return
     }
 
     log "[INFO] Decompressing OrangeFox vendor ramdisk..." DarkCyan
     & $magiskbootPath decompress $foxGz $foxCpio *> (Join-Path $workRoot "decompress.log")
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $foxCpio)) {
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $foxCpio) -or (Get-Item $foxCpio).Length -eq 0) {
         log "[WARNING] Failed to decompress fox_vendor_ramdisk.cpio.gz, skipping..." Yellow
-        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item $workRoot, $ofoxZip -Recurse -Force -ErrorAction SilentlyContinue
         return
     }
 
@@ -470,10 +443,11 @@ function Patch-TwrpRecovery {
     & $magiskbootPath unpack -h $vbootImg *> (Join-Path $workRoot "unpack.log")
     $vendorRamdisk = Join-Path $workVendor "ramdisk.cpio"
     $vendorDtb = Join-Path $workVendor "dtb"
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $vendorRamdisk) -or -not (Test-Path $vendorDtb)) {
+    $unpackRc = $LASTEXITCODE
+    Pop-Location
+    if ($unpackRc -ne 0 -or -not (Test-Path $vendorRamdisk) -or -not (Test-Path $vendorDtb)) {
         log "[WARNING] Failed to unpack vendor_boot.img (missing ramdisk.cpio or dtb), skipping..." Yellow
-        Pop-Location
-        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item $workRoot, $ofoxZip -Recurse -Force -ErrorAction SilentlyContinue
         return
     }
 
@@ -481,64 +455,93 @@ function Patch-TwrpRecovery {
     $hasSysRec = ($LASTEXITCODE -eq 0)
     & $magiskbootPath cpio $vendorRamdisk "exists sbin/recovery" *> $null
     $hasSbinRec = ($LASTEXITCODE -eq 0)
-    Pop-Location
-
     if (-not $hasSysRec -and -not $hasSbinRec) {
         log "[WARNING] ROM vendor_boot does not contain recovery binary (not A15+ vendor_boot-as-recovery). Leaving vendor_boot untouched." Yellow
-        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item $workRoot, $ofoxZip -Recurse -Force -ErrorAction SilentlyContinue
         return
     }
 
-    log "[INFO] Merging ROM first_stage_ramdisk, fstab.*, and kernel modules into OrangeFox ramdisk..." DarkCyan
-    $bb = $busyboxPath -replace '\\', '/'
-    $foxCpioUnix = $foxCpio -replace '\\', '/'
-    $vendorRamdiskUnix = $vendorRamdisk -replace '\\', '/'
-
-    Push-Location $workFox
-    & $busyboxPath sh -c "'$bb' cpio -idm < '$foxCpioUnix'" *> (Join-Path $workRoot "fox_cpio.log")
-    $rcFox = $LASTEXITCODE
-    Pop-Location
-    if ($rcFox -ne 0) {
-        log "[WARNING] Failed to extract OrangeFox ramdisk.cpio, keeping original vendor_boot..." Yellow
-        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+    log "[INFO] Merging ROM first_stage_ramdisk, fstab.*, and kernel modules in-place via magiskboot cpio..." DarkCyan
+    $lsOut = & $magiskbootPath cpio $vendorRamdisk "ls -r" 2> (Join-Path $workRoot "ls.log")
+    if ($LASTEXITCODE -ne 0) {
+        log "[WARNING] Failed to list ROM vendor_boot ramdisk entries, keeping original..." Yellow
+        Remove-Item $workRoot, $ofoxZip -Recurse -Force -ErrorAction SilentlyContinue
         return
     }
 
-    Push-Location $workOrig
-    & $busyboxPath sh -c "'$bb' cpio -idm < '$vendorRamdiskUnix'" *> (Join-Path $workRoot "orig_cpio.log")
-    $rcOrig = $LASTEXITCODE
-    Pop-Location
-    if ($rcOrig -ne 0) {
-        log "[WARNING] Failed to extract ROM vendor_boot ramdisk.cpio, keeping original vendor_boot..." Yellow
-        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
-        return
-    }
+    $dirsSet = New-Object 'System.Collections.Generic.HashSet[string]'
+    $extCmds = New-Object 'System.Collections.Generic.List[string]'
+    $addCmds = New-Object 'System.Collections.Generic.List[string]'
+    $idx = 0
 
-    foreach ($entry in @("first_stage_ramdisk", "lib/modules", "vendor/lib/modules")) {
-        $src = Join-Path $workOrig $entry
-        $dst = Join-Path $workFox $entry
-        if (Test-Path $src -PathType Container) {
-            $null = New-Item -Path $dst -ItemType Directory -Force
-            Copy-Item -Path (Join-Path $src "*") -Destination $dst -Recurse -Force
-        } elseif (Test-Path $src) {
-            $null = New-Item -Path (Split-Path $dst -Parent) -ItemType Directory -Force
-            Copy-Item -Path $src -Destination $dst -Force
+    foreach ($line in $lsOut) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        $parts = $line -split "`t"
+        if ($parts.Count -lt 6) { continue }
+        $perm = $parts[0]
+        $entry = $parts[5].Trim()
+        if ([string]::IsNullOrEmpty($entry) -or $entry.Contains(" ")) { continue }
+        $match = ($entry -eq "first_stage_ramdisk" -or $entry.StartsWith("first_stage_ramdisk/") -or
+                  $entry -eq "lib/modules" -or $entry.StartsWith("lib/modules/") -or
+                  $entry -eq "vendor/lib/modules" -or $entry.StartsWith("vendor/lib/modules/") -or
+                  $entry.StartsWith("fstab."))
+        if (-not $match) { continue }
+        $ftype = $perm.Substring(0, 1)
+        $dirWalk = ""
+        if ($ftype -eq "d") {
+            $dirWalk = $entry
+        } elseif ($ftype -eq "-") {
+            $slash = $entry.LastIndexOf("/")
+            if ($slash -gt 0) { $dirWalk = $entry.Substring(0, $slash) }
+        } elseif ($ftype -eq "l") {
+            log "[WARNING] Skipping symlink entry in vendor_boot merge: $entry" Yellow
+            continue
+        } else {
+            continue
+        }
+        while (-not [string]::IsNullOrEmpty($dirWalk)) {
+            [void]$dirsSet.Add($dirWalk)
+            $sl = $dirWalk.LastIndexOf("/")
+            if ($sl -gt 0) { $dirWalk = $dirWalk.Substring(0, $sl) } else { $dirWalk = "" }
+        }
+        if ($ftype -eq "-") {
+            $idx++
+            $tmpF = (Join-Path $workExt "item_$idx") -replace '\\', '/'
+            $mode = if ($perm.Contains("x")) { "0755" } else { "0644" }
+            $extCmds.Add("extract $entry $tmpF")
+            $addCmds.Add("add $mode $entry $tmpF")
         }
     }
-    Get-ChildItem -Path $workOrig -Filter "fstab.*" -Force | ForEach-Object {
-        Copy-Item -Path $_.FullName -Destination $workFox -Force
+
+    $dirCmds = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($d in ($dirsSet | Sort-Object { $_.Length }, { $_ })) {
+        $dirCmds.Add("mkdir 0755 $d")
     }
 
-    Push-Location $workFox
-    & $busyboxPath sh -c "'$bb' find . -mindepth 1 | '$bb' cpio -o -H newc > '$vendorRamdiskUnix'" 2> (Join-Path $workRoot "repack_cpio.log")
-    $rcRepackCpio = $LASTEXITCODE
-    Pop-Location
-    if ($rcRepackCpio -ne 0) {
-        log "[WARNING] Failed to build merged OrangeFox ramdisk.cpio, keeping original vendor_boot..." Yellow
-        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+    $runBatch = {
+        param([string]$Target, [System.Collections.Generic.List[string]]$Cmds, [string]$LogFile)
+        for ($i = 0; $i -lt $Cmds.Count; $i += 40) {
+            $end = [Math]::Min($i + 39, $Cmds.Count - 1)
+            $slice = $Cmds.GetRange($i, $end - $i + 1).ToArray()
+            & $magiskbootPath cpio $Target @slice *>> $LogFile
+            if ($LASTEXITCODE -ne 0) { return $false }
+        }
+        return $true
+    }
+
+    if ($extCmds.Count -gt 0 -and -not (& $runBatch $vendorRamdisk $extCmds (Join-Path $workRoot "ext.log"))) {
+        log "[WARNING] Failed extracting ROM vendor_boot extras, keeping original..." Yellow
+        Remove-Item $workRoot, $ofoxZip -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+    if (($dirCmds.Count -gt 0 -and -not (& $runBatch $foxCpio $dirCmds (Join-Path $workRoot "merge.log"))) -or
+        ($addCmds.Count -gt 0 -and -not (& $runBatch $foxCpio $addCmds (Join-Path $workRoot "merge.log")))) {
+        log "[WARNING] Failed injecting ROM extras into OrangeFox ramdisk, keeping original..." Yellow
+        Remove-Item $workRoot, $ofoxZip -Recurse -Force -ErrorAction SilentlyContinue
         return
     }
 
+    Copy-Item -Path $foxCpio -Destination $vendorRamdisk -Force
     $newVboot = Join-Path $workVendor "new-vendor_boot.img"
     Push-Location $workVendor
     & $magiskbootPath repack $vbootImg $newVboot *> (Join-Path $workRoot "repack.log")
@@ -547,217 +550,20 @@ function Patch-TwrpRecovery {
 
     if ($rcRepack -ne 0 -or -not (Test-Path $newVboot) -or (Get-Item $newVboot).Length -eq 0) {
         log "[WARNING] Failed to repack vendor_boot.img with OrangeFox, keeping original..." Yellow
-        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item $workRoot, $ofoxZip -Recurse -Force -ErrorAction SilentlyContinue
         return
     }
 
     $newSize = (Get-Item $newVboot).Length
     if ($newSize -gt $maxVbootSize) {
         log "[ERROR] Repacked vendor_boot.img ($newSize bytes) exceeds taoyao partition size ($maxVbootSize bytes)! Keeping original." Red
-        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item $workRoot, $ofoxZip -Recurse -Force -ErrorAction SilentlyContinue
         return
     }
 
     Move-Item -Path $newVboot -Destination $vbootImg -Force
     log "[SUCCESS] OrangeFox R12.9 integrated into vendor_boot.img ($newSize / $maxVbootSize bytes). boot.img untouched." Green
     Remove-Item $workRoot, $ofoxZip -Recurse -Force -ErrorAction SilentlyContinue
-}
-
-    log "[INFO] Starting TWRP Ramdisk Integration..." DarkCyan
-    $bootImg = Join-Path $ImagesDir "boot.img"
-    $vbootImg = Join-Path $ImagesDir "vendor_boot.img"
-    $workRoot = Join-Path $TargetFolder "twrp_patch_work"
-    $workBoot = Join-Path $workRoot "boot"
-    $workVendor = Join-Path $workRoot "vendor"
-
-    if (-not (Test-Path $bootImg) -or -not (Test-Path $vbootImg)) {
-        log "[ERROR] boot.img or vendor_boot.img missing. Skipping TWRP integration." Red
-        return
-    }
-    $null = New-Item -Path $workBoot, $workVendor -ItemType Directory -Force
-
-    # patch boot.img
-    log "[INFO] Patching boot.img with TWRP ramdisk..." DarkCyan
-    Push-Location $workBoot
-    & $magiskbootPath unpack $bootImg > $null 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        log "[WARNING] Failed to unpack boot.img, Skipping TWRP..." Yellow
-        Pop-Location
-        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
-        return
-    }
-    Copy-Item -Path $ramdiskPath -Destination "ramdisk.cpio" -Force
-    & $magiskbootPath repack $bootImg "twrp-boot.img" *> repack.log
-    Pop-Location
-    if (Test-Path (Join-Path $workBoot "twrp-boot.img")) {
-        log "[INFO] boot.img patched successfully (will do vendor_boot patch now)..." DarkCyan
-    } else {
-        log "[WARNING] Failed to repack boot.img, Skipping TWRP..." Yellow
-        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
-        return
-    }
-
-    # patch vendor_boot.img
-    log "[INFO] Patching vendor_boot.img fstab..." DarkCyan
-    Push-Location $workVendor
-    & $magiskbootPath unpack $vbootImg > $null 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        log "[WARNING] Failed to unpack vendor_boot.img, Skipping Vendor patch..." Yellow
-        Pop-Location
-        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
-        return
-    }
-    if (-not (Test-Path "ramdisk.cpio")) {
-        log "[WARNING] ramdisk.cpio not found in vendor_boot, Skipping Vendor patch..." Yellow
-        Pop-Location
-        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
-        return
-    }
-
-    $rcDir = Join-Path $workVendor "ramdisk_contents"
-    $null = New-Item -Path $rcDir -ItemType Directory -Force
-    Push-Location $rcDir
-    $cpioErr = Join-Path $workVendor "cpio_err.log"
-    $bb = $busyboxPath -replace '\\', '/'
-    & $busyboxPath sh -c "'$bb' cpio -idm < ../ramdisk.cpio 2> ../cpio_err.log"
-    $realErrors = @()
-    if (Test-Path $cpioErr) {
-        $realErrors = @(Get-Content -Path $cpioErr -ErrorAction SilentlyContinue | Where-Object {
-            -not [string]::IsNullOrWhiteSpace($_) -and
-            $_ -notmatch 'File exists|Operation not permitted|Cannot mknod|can''t create symlink|Function not implemented|^\d+\s+blocks$'
-        })
-    }
-    if ($realErrors.Count -gt 0) {
-        log "[WARNING] Real extraction errors found in vendor ramdisk, Skipping Vendor patch..." Yellow
-        log "[DEBUG] cpio errors: $($realErrors -join ' | ')" DarkGray
-        Pop-Location
-        Pop-Location
-        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
-        return
-    }
-    $fsr = Join-Path $rcDir "first_stage_ramdisk"
-    if (-not (Test-Path $fsr)) {
-        $null = New-Item -Path $fsr -ItemType Directory -Force
-    }
-
-    $fstab = Get-ChildItem -Path $rcDir -Filter "fstab.qcom" -File -Recurse | Where-Object { $_.FullName -notlike "$fsr\*" } | Select-Object -First 1
-    if (-not $fstab) {
-        log "[INFO] fstab.qcom not found outside, Searching inside first_stage_ramdisk..." DarkCyan
-        $fstab = Get-ChildItem -Path $fsr -Filter "fstab.qcom" -File -Recurse | Select-Object -First 1
-    } else {
-        log "[INFO] Deleting any fstab.qcom files inside first_stage_ramdisk..." DarkCyan
-        Get-ChildItem -Path $fsr -Filter "fstab.qcom" -File -Recurse | Remove-Item -Force -ErrorAction SilentlyContinue
-    }
-    if ($fstab) {
-        $destFstab = Join-Path $fsr "fstab.qcom"
-        if ($fstab.FullName -ne $destFstab) {
-            Move-Item -Path $fstab.FullName -Destination $destFstab -Force
-        }
-        log "[INFO] Moved $($fstab.Name) to first_stage_ramdisk/" DarkCyan
-    } else {
-        log "[INFO] No fstab.qcom found $([char]0x2014) generating default..." DarkCyan
-        $defaultFstab = @"
-#<src>                                                 <mnt_point>            <type>  <mnt_flags and options>                            <fs_mgr_flags>
-system                                                  /system                erofs   ro                                                   wait,slotselect,avb=vbmeta_system,logical,first_stage_mount,avb_keys=/avb/q-gsi.avbpubkey:/avb/r-gsi.avbpubkey:/avb/s-gsi.avbpubkey
-system                                                  /system                ext4    ro,barrier=1,discard                                 wait,slotselect,avb=vbmeta_system,logical,first_stage_mount,avb_keys=/avb/q-gsi.avbpubkey:/avb/r-gsi.avbpubkey:/avb/s-gsi.avbpubkey
-system_ext                                              /system_ext            erofs   ro                                                   wait,slotselect,avb=vbmeta_system,logical,first_stage_mount
-system_ext                                              /system_ext            ext4    ro,barrier=1,discard                                 wait,slotselect,avb=vbmeta_system,logical,first_stage_mount
-product                                                 /product               erofs   ro                                                   wait,slotselect,avb=vbmeta_system,logical,first_stage_mount
-product                                                 /product               ext4    ro,barrier=1,discard                                 wait,slotselect,avb=vbmeta_system,logical,first_stage_mount
-vendor                                                  /vendor                erofs   ro                                                   wait,slotselect,avb,logical,first_stage_mount
-vendor                                                  /vendor                ext4    ro,barrier=1,discard                                 wait,slotselect,avb,logical,first_stage_mount
-odm                                                     /odm                   erofs   ro                                                   wait,slotselect,avb,logical,first_stage_mount
-odm                                                     /odm                   ext4    ro,barrier=1,discard                                 wait,slotselect,avb,logical,first_stage_mount
-mi_ext                                                  /mnt/vendor/mi_ext     ext4    ro,barrier=1,discard                                 wait,slotselect,avb=vbmeta,logical,first_stage_mount,nofail
-mi_ext                                                  /mnt/vendor/mi_ext     erofs   ro                                                   wait,slotselect,avb=vbmeta,logical,first_stage_mount,nofail
-/dev/block/by-name/metadata                             /metadata              ext4    noatime,nosuid,nodev,discard                         wait,check,formattable,wrappedkey,first_stage_mount
-/dev/block/bootdevice/by-name/boot                      /boot                  emmc    defaults                                             recoveryonly
-/dev/block/bootdevice/by-name/userdata                  /data                  f2fs    noatime,nosuid,nodev,discard,reserve_root=32768,resgid=1065,fsync_mode=nobarrier,inlinecrypt     latemount,wait,check,formattable,fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized+wrappedkey_v0,metadata_encryption=aes-256-xts:wrappedkey_v0,keydirectory=/metadata/vold/metadata_encryption,quota,reservedsize=128M,checkpoint=fs
-/dev/block/bootdevice/by-name/modem                     /vendor/firmware_mnt   vfat    ro,shortname=lower,uid=1000,gid=1000,dmask=227,fmask=337,context=u:object_r:firmware_file:s0 wait,slotselect
-/dev/block/bootdevice/by-name/dsp                       /vendor/dsp            ext4    ro,nosuid,nodev,barrier=1                            wait,slotselect
-/dev/block/bootdevice/by-name/persist                   /mnt/vendor/persist    ext4    noatime,nosuid,nodev,barrier=1                       wait,check
-/dev/block/bootdevice/by-name/bluetooth                 /vendor/bt_firmware    vfat    ro,shortname=lower,uid=1002,gid=3002,dmask=227,fmask=337,context=u:object_r:bt_firmware_file:s0 wait,slotselect
-/dev/block/bootdevice/by-name/misc                      /misc                  emmc    defaults                                             defaults
-/devices/platform/soc/*.ssusb/*.dwc3/xhci-hcd.*.auto* auto                   auto    defaults                                             wait,voldmanaged=usbotg:auto
-"@
-        Write-Utf8NoBom -Path (Join-Path $fsr "fstab.qcom") -Content ($defaultFstab -replace "`r`n", "`n")
-    }
-
-    Get-ChildItem -Path $rcDir -Force | Where-Object { $_.Name -ne "first_stage_ramdisk" } | Remove-Item -Recurse -Force
-    & $busyboxPath sh -c "'$bb' find . -mindepth 1 | '$bb' cpio -o -H newc > ../new_ramdisk.cpio 2>/dev/null"
-    Pop-Location
-
-    Move-Item "new_ramdisk.cpio" "ramdisk.cpio" -Force
-    & $magiskbootPath repack $vbootImg *> repack.log
-
-    if (Test-Path "new-boot.img") {
-        Move-Item "new-boot.img" $vbootImg -Force
-        Move-Item (Join-Path $workBoot "twrp-boot.img") $bootImg -Force
-        log "[SUCCESS] boot.img and vendor_boot.img patched successfully." Green
-    } else {
-        log "[WARNING] Failed to repack vendor_boot.img. Skipping (Original files untouched)." Yellow
-    }
-
-    Pop-Location
-    Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
-}
-
-# to pattch boot.img with magisk
-function Patch-MagiskBoot {
-    param (
-        [string]$ApkPath,
-        [string]$ImagesDir
-    )
-    lognl "[INFO] Patching boot.img with Magisk.." DarkCyan
-
-    $assetsDir = Join-Path $magiskDir "assets"
-    if (-not (Test-Path (Join-Path $assetsDir "boot_patch.sh"))) {
-        if (-not (Extract-MagiskTools -ApkPath $ApkPath)) { return $false }
-    }
-
-    # extract API version
-    $sdkVer = "36"
-    $superImg = Join-Path $ImagesDir "super.img"
-    if (Test-Path $superImg) {
-        $bb = $busyboxPath -replace '\\', '/'
-        $sdkMatch = & $busyboxPath sh -c "'$bb' strings '$($superImg -replace '\\','/')' | '$bb' grep -m 1 'ro.build.version.sdk=' | '$bb' cut -d'=' -f2" 2>$null
-        if ($sdkMatch -and $sdkMatch -match '^\d+$') { $sdkVer = $sdkMatch.Trim() }
-    }
-    print "API level is: $sdkVer"
-
-    $utilSh = Join-Path $assetsDir "util_functions.sh"
-    $bootPatchSh = Join-Path $assetsDir "boot_patch.sh"
-    $utilTxt = (Get-Content $utilSh -Raw) `
-        -replace 'API=\$\(grep_get_prop ro\.build\.version\.sdk\)', "API=$sdkVer" `
-        -replace 'ABI=\$\(grep_get_prop ro\.product\.cpu\.abi\)', 'ABI=arm64-v8a' `
-        -replace 'echo -e "ui_print \$1\\nui_print" >> /proc/self/fd/\$OUTFD', 'echo -e "$1"'
-    Write-Utf8NoBom -Path $utilSh -Content ($utilTxt -replace "`r`n", "`n")
-
-    $bpRaw = Get-Content $bootPatchSh -Raw
-    if ($bpRaw -notmatch '\$BOOTMODE && \[ -z "\$PREINITDEVICE" \]') {
-        log "[ERROR] Failed to modify boot_patch.sh" Red
-    }
-    # Keep Magisk's own preinit-device detection (do not hardcode nabu's "sda19" for taoyao)
-    $bpTxt = $bpRaw `
-        -replace 'ui_print', 'echo -e' `
-        -replace '\./magiskboot\b', './magiskboot.exe'
-    Write-Utf8NoBom -Path $bootPatchSh -Content ($bpTxt -replace "`r`n", "`n")
-
-    $bootImgUnix = (Join-Path $ImagesDir "boot.img") -replace '\\', '/'
-    Push-Location $assetsDir
-    & $busyboxPath sh "./boot_patch.sh" "$bootImgUnix"
-    $rc = $LASTEXITCODE
-    Pop-Location
-
-    $newBoot = Join-Path $assetsDir "new-boot.img"
-    if ($rc -eq 0 -and (Test-Path $newBoot)) {
-        Copy-Item -Path $newBoot -Destination (Join-Path $ImagesDir "magisk_boot.img") -Force
-        log "[SUCCESS] Patching successful! Magisk boot image saved at: $ImagesDir\magisk_boot.img" Green
-        return $true
-    } else {
-        log "[ERROR] Patching unsuccessful. Please patch manually and add to /images folder..." Red
-        return $false
-    }
 }
 
 # to detect both payload.bin and Fastboot ROM
@@ -886,7 +692,7 @@ function Update-Field {
             $newValue = $value
         }
     }
-    $lines[$lineIndex] = $lines[$lineIndex] -replace "^$Field=`"[^`"]*`"", "$Field=`"$newValue`""
+    $lines[$lineIndex] = [regex]::Replace($lines[$lineIndex], "^$Field=`"[^`"]*`"", { param($m) "$Field=`"$newValue`"" })
     Write-Utf8LinesNoBom -Path $ConfFile -Lines $lines
     print "${Label} updated to: $newValue`n"
 }
@@ -930,29 +736,26 @@ function Rename-InstallerScripts {
         [string]$TargetDir,
         [string]$RootString
     )
-    $confText = (Get-Content -Path $ConfFile -Raw -Encoding UTF8) -replace "Root with idk", $RootString
+    $confText = [regex]::Replace((Get-Content -Path $ConfFile -Raw -Encoding UTF8), 'Root with idk', { param($m) $RootString })
     Write-Utf8NoBom -Path $ConfFile -Content ($confText -replace "`r`n", "`n")
 
     $maintainer = ""
     if ($confText -match '(?m)^ROM_MAINTAINER="([^"]*)"') { $maintainer = $matches[1] }
     $romName = "ROM"
     if ($confText -match '(?m)^ROM_NAME="([^"]*)"') { $romName = $matches[1] }
-    $romVersion = "v4.0"
-    if ($confText -match '(?m)^ROM_VERSION="([^"]*)"') { $romVersion = $matches[1] }
-    $deviceCode = "taoyao"
-    if ($confText -match '(?m)^DEVICE_CODE="([^"]*)"') { $deviceCode = $matches[1] }
     $sanitized = ($romName -replace ' ', '_') -replace '[^a-zA-Z0-9_-]', ''
+    if ([string]::IsNullOrEmpty($sanitized)) { $sanitized = "ROM" }
 
     $basesLinux = @("install_forge_linux.sh", "update_forge_linux.sh")
     $basesWindows = @("install_forge_windows.bat", "update_forge_windows.bat")
 
-    # update the root method & maintainer value in Linux and Windows flasher scrpts
+    # update root method & maintainer safely (no $ backreference interpretation)
     foreach ($b in $basesLinux) {
         $p = Join-Path $TargetDir $b
         if (Test-Path $p) {
             $t = Get-Content -Path $p -Raw -Encoding UTF8
-            $t = [regex]::Replace($t, '(?m)^root=".*"', "root=`"$RootString`"")
-            $t = [regex]::Replace($t, '(?m)^ROM_MAINTAINER=".*"', "ROM_MAINTAINER=`"$maintainer`"")
+            $t = [regex]::Replace($t, '(?m)^root=".*"', { param($m) "root=`"$RootString`"" })
+            $t = [regex]::Replace($t, '(?m)^ROM_MAINTAINER=".*"', { param($m) "ROM_MAINTAINER=`"$maintainer`"" })
             Write-Utf8NoBom -Path $p -Content ($t -replace "`r`n", "`n")
         }
     }
@@ -960,8 +763,8 @@ function Rename-InstallerScripts {
         $p = Join-Path $TargetDir $b
         if (Test-Path $p) {
             $t = Get-Content -Path $p -Raw -Encoding UTF8
-            $t = [regex]::Replace($t, '(?m)^set root=.*', "set root=$RootString")
-            $t = [regex]::Replace($t, '(?m)^set ROM_MAINTAINER=.*', "set ROM_MAINTAINER=$maintainer")
+            $t = [regex]::Replace($t, '(?m)^set "root=.*"', { param($m) "set `"root=$RootString`"" })
+            $t = [regex]::Replace($t, '(?m)^set "ROM_MAINTAINER=.*"', { param($m) "set `"ROM_MAINTAINER=$maintainer`"" })
             Write-Utf8NoBom -Path $p -Content $t
         }
     }
@@ -971,7 +774,7 @@ function Rename-InstallerScripts {
     $fontChoice = if ($romName.ToLower().Contains("derp")) { Join-Path $binsDir "sblood.flf" } else { Join-Path $binsDir "nancyj.flf" }
 
     $confAsciiLines = (& $figletPath -f $stdFlf -w 100 $romName) | ForEach-Object {
-        '"' + ($_ -replace '\\', '\\') + '"'
+        '"' + (($_ -replace '\\', '\\') -replace '"', '\"') + '"'
     }
     $confLines = @(Get-Content -Path $ConfFile -Encoding UTF8)
     $sIdx = $null; $eIdx = $null
@@ -983,29 +786,43 @@ function Rename-InstallerScripts {
         Write-Utf8LinesNoBom -Path $ConfFile -Lines ($confLines[0..$sIdx] + $confAsciiLines + $confLines[$eIdx..($confLines.Count - 1)])
     }
 
-    # make ASCII and replace in Linux and windows flasher scripts
-    $bannerRaw = (& $figletPath -f $fontChoice -w 100 $romName) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
-    $shBlock = @("    echo") + ($bannerRaw | ForEach-Object { "    echo -e `" $_`"" })
-    $shLogBlock = @("    echo") + ($bannerRaw | ForEach-Object { "    echo -e `" $_`" | tee -a `"`$log_file`"" })
-    $batBlock = @("echo.") + ($bannerRaw | ForEach-Object { "echo $_" })
-    $batLogBlock = @("echo.") + ($bannerRaw | ForEach-Object { "call :log  `" $_`"" })
+    $bannerRaw = @((& $figletPath -f $fontChoice -w 100 $romName) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $shBlock = @("    echo") + ($bannerRaw | ForEach-Object {
+        $esc = $_ -replace "'", "'\''"
+        "    printf ' %s\n' '$esc'"
+    })
+    $shLogBlock = @("    echo") + ($bannerRaw | ForEach-Object {
+        $esc = $_ -replace "'", "'\''"
+        "    printf ' %s\n' '$esc' | tee -a `"`$log_file`""
+    })
+    $batBlock = @("echo.") + ($bannerRaw | ForEach-Object {
+        $esc = $_ -replace '\^', '^^' -replace '%', '%%' -replace '&', '^&' -replace '\|', '^|' -replace '<', '^<' -replace '>', '^>' -replace '\)', '^)'
+        "echo $esc"
+    })
+    $batLogBlock = @("echo.") + ($bannerRaw | ForEach-Object {
+        $esc = ($_ -replace '%', '%%') -replace '"', ''
+        "call :log  `" $esc`""
+    })
 
-    $replaceBanner = {
-        param (
-            [string[]]$Lines,
-            [string]$HeaderPattern,
-            [string[]]$ReplacementLines
-        )
+    $replaceBetween = {
+        param([string[]]$Lines, [string]$BeginMarker, [string]$EndMarker, [string[]]$ReplacementLines)
         $res = New-Object System.Collections.Generic.List[string]
-        $i = 0
-        while ($i -lt $Lines.Count) {
-            $res.Add($Lines[$i])
-            if ($Lines[$i] -match $HeaderPattern) {
+        $inside = $false
+        foreach ($ln in $Lines) {
+            if ($ln -eq $BeginMarker) {
+                $res.Add($ln)
                 foreach ($rl in $ReplacementLines) { $res.Add($rl) }
-                $i += 8
+                $inside = $true
                 continue
             }
-            $i++
+            if ($inside) {
+                if ($ln -eq $EndMarker) {
+                    $res.Add($ln)
+                    $inside = $false
+                }
+                continue
+            }
+            $res.Add($ln)
         }
         return ,$res.ToArray()
     }
@@ -1015,8 +832,8 @@ function Rename-InstallerScripts {
         if (-not (Test-Path $p)) { continue }
         $hasTrailing = ([System.IO.File]::ReadAllText($p)).EndsWith("`n")
         $lines = @(Get-Content -Path $p -Encoding UTF8)
-        $lines = & $replaceBanner $lines '^print_ascii\(\)\s*\{' $shBlock
-        $lines = & $replaceBanner $lines '^print_log_ascii\(\)\s*\{' $shLogBlock
+        $lines = & $replaceBetween $lines '# BEGIN_ASCII' '# END_ASCII' $shBlock
+        $lines = & $replaceBetween $lines '# BEGIN_LOG_ASCII' '# END_LOG_ASCII' $shLogBlock
         Write-Utf8LinesNoBom -Path $p -Lines $lines -NewLine "`n" -TrailingNewLine $hasTrailing
     }
     foreach ($b in $basesWindows) {
@@ -1024,8 +841,8 @@ function Rename-InstallerScripts {
         if (-not (Test-Path $p)) { continue }
         $hasTrailing = ([System.IO.File]::ReadAllText($p)).EndsWith("`n")
         $lines = @(Get-Content -Path $p -Encoding UTF8)
-        $lines = & $replaceBanner $lines '^:print_ascii\s*$' $batBlock
-        $lines = & $replaceBanner $lines '^:print_log_ascii\s*$' $batLogBlock
+        $lines = & $replaceBetween $lines 'REM BEGIN_ASCII' 'REM END_ASCII' $batBlock
+        $lines = & $replaceBetween $lines 'REM BEGIN_LOG_ASCII' 'REM END_LOG_ASCII' $batLogBlock
         Write-Utf8LinesNoBom -Path $p -Lines $lines -NewLine "`r`n" -TrailingNewLine $hasTrailing
     }
 
@@ -1129,7 +946,11 @@ if ($romSelection) {
     $selectedZip = $romSelection.Path
     $romType = $romSelection.Type
     log "[INFO] Selected $romType ZIP: $selectedZip" DarkCyan
-    $isFastbootRom = if ($romType -eq "fastboot") { 1 } else { 0 }
+    if ($romType -eq "fastboot") {
+        log "[ERROR] Fastboot ROM mode is DISABLED for taoyao! Only AOSP payload.bin OTA ZIPs are supported." Red
+        exit 1
+    }
+    $isFastbootRom = 0
 } else {
     lognl "[ERROR] No valid zip selected. Exiting.`n" Red
     exit 1
@@ -1158,6 +979,27 @@ if ($romType -eq "payload") {
     Get-ChildItem -Path $targetFolderPath -Directory -Filter "extracted_*" | ForEach-Object {
         Get-ChildItem -Path $_.FullName | Move-Item -Destination $targetFolderPath -Force
         Remove-Item -Path $_.FullName -Recurse -Force
+    }
+    $otaTimestamp = ""
+    try {
+        $otaMeta = (& $sevenZipPath e -so $selectedZip "META-INF/com/android/metadata" 2>$null) -join "`n"
+        if ($otaMeta -match '(?m)^pre-device=(.+)$') {
+            $preDev = $matches[1].Trim()
+            if ($preDev -and ($preDev -notmatch 'taoyao')) {
+                log "[WARNING] OTA metadata pre-device is '$preDev' (expected taoyao)!" Yellow
+            } elseif ($preDev) {
+                log "[SUCCESS] OTA metadata verified pre-device: $preDev" Green
+            }
+        }
+        if ($otaMeta -match '(?m)^post-timestamp=(\d+)$') {
+            $otaTimestamp = $matches[1].Trim()
+        }
+    } catch {}
+    foreach ($reqImg in @("boot.img", "dtbo.img", "vendor_boot.img", "vbmeta.img", "vbmeta_system.img", "system.img", "vendor.img")) {
+        if (-not (Test-Path (Join-Path $targetFolderPath $reqImg))) {
+            log "[ERROR] Required taoyao image '$reqImg' missing after payload.bin extraction!" Red
+            exit 1
+        }
     }
 } else {
     log "[INFO] Fastboot ROM detected. Extracting all files Please wait..." DarkCyan
@@ -1294,10 +1136,20 @@ if ($verifySuper -eq 1) {
     print "[SUCCESS] Checksums generated." Green
 }
 
+if ($partFiles.Count -eq 0) {
+    log "[ERROR] No dynamic partition images found for super.img!" Red
+    exit 1
+}
 log "[INFO] Calculating total partition size with buffer..." DarkCyan
-$sumBytes = ($partFiles | Measure-Object -Property Length -Sum).Sum
-[long]$totalSize = [long]$sumBytes + (24L * 1024L * 1024L)
-print "Total size (with buffer): $totalSize"
+[long]$sumBytes = [long](($partFiles | Measure-Object -Property Length -Sum).Sum)
+[long]$maxGroupSize = 9122611200L
+[long]$maxSuperSize = 9126805504L
+if ($sumBytes -gt $maxGroupSize) {
+    log "[ERROR] Combined dynamic partitions ($sumBytes bytes) exceed taoyao qti_dynamic_partitions limit ($maxGroupSize bytes)!" Red
+    exit 1
+}
+[long]$totalSize = [Math]::Min($sumBytes + (24L * 1024L * 1024L), $maxSuperSize)
+print "Total size (with buffer, capped at super): $totalSize"
 
 lognl "[INFO] Creating super.img...`n" DarkCyan
 $lpArgs = @(
@@ -1359,7 +1211,8 @@ if ($verifySuper -eq 1) {
         if (Test-Path $extFile) {
             $newHash = (Get-FileHash $extFile -Algorithm SHA256).Hash.ToLower()
             if ($newHash -ne $origHashMap[$pfName]) {
-                log "[WARNING] Checksum mismatch detected!" Yellow
+                log "[ERROR] super.img checksum mismatch detected for $pfName! Aborting." Red
+                exit 1
             }
         }
     }
@@ -1385,12 +1238,11 @@ $winLogDir = Join-Path $targetFolderPath "bin\windows\log-tool"
 $linPtDir = Join-Path $targetFolderPath "bin\linux\platform-tools"
 $rootApkDir = Join-Path $targetFolderPath "ROOT_APK_INSTALL_THIS_ONLY"
 
-$null = New-Item -Path $imagesFolderPath, $androidMetaDir, $arktMetaDir, $winPtDir, $winLogDir, $linPtDir, $rootApkDir -ItemType Directory -Force
+$null = New-Item -Path $imagesFolderPath, $androidMetaDir, $arktMetaDir, $winPtDir, $winLogDir, $linPtDir -ItemType Directory -Force
 Get-ChildItem -Path $targetFolderPath -Filter *.img -File | ForEach-Object {
     Move-Item $_.FullName (Join-Path $imagesFolderPath $_.Name) -Force
 }
 
-Download-WithFallback "$BaseUrl/files/userdata.img" "$BaseUrl/files/userdata.img" (Join-Path $imagesFolderPath "userdata.img") "userdata.img" | Out-Null
 Download-WithFallback "$BaseUrl/files/empty_frp.img" "$BaseUrl/files/empty_frp.img" (Join-Path $imagesFolderPath "empty_frp.img") "empty_frp.img" | Out-Null
 
 foreach ($binName in @("7zzs", "bootctl", "imgflash", "busybox", "dmsetup", "make_f2fs", "mke2fs")) {
@@ -1425,22 +1277,20 @@ $teeZip = Join-Path $targetFolderPath "bin\windows\tee.zip"
 Download-WithFallback "$BaseUrl/files/platform-tools-latest-linux.zip" "$BaseUrl/files/platform-tools-latest-linux.zip" $linPtZip "platform-tools-latest-linux.zip" | Out-Null
 print "[INFO] Extracting Linux platform-tools..." DarkCyan
 & $sevenZipPath x $linPtZip "-o$(Join-Path $targetFolderPath 'bin\linux')" -y > $null
+if ($LASTEXITCODE -ne 0) { log "[ERROR] Failed to extract Linux platform-tools!" Red; exit 1 }
 log "[SUCCESS] Linux platform-tools extracted.`n" Green
 
 Download-WithFallback "$BaseUrl/files/platform-tools-latest-windows.zip" "$BaseUrl/files/platform-tools-latest-windows.zip" $winPtZip "platform-tools-latest-windows.zip" | Out-Null
 print "[INFO] Extracting Windows platform-tools..." DarkCyan
 & $sevenZipPath x $winPtZip "-o$(Join-Path $targetFolderPath 'bin\windows')" -y > $null
+if ($LASTEXITCODE -ne 0) { log "[ERROR] Failed to extract Windows platform-tools!" Red; exit 1 }
 log "[SUCCESS] Windows platform-tools extracted.`n" Green
 
 Download-WithFallback "https://github.com/dEajL3kA/tee-win32/releases/download/1.3.3/tee-win32.2023-11-27.zip" "$BaseUrl/files/tee-win32.2023-11-27.zip" $teeZip "tee-win32.2023-11-27.zip" | Out-Null
 print "[INFO] Extracting tee for logging in windows..." DarkCyan
 & $sevenZipPath x $teeZip "-o$winLogDir" -y > $null
+if ($LASTEXITCODE -ne 0) { log "[ERROR] Failed to extract Windows tee!" Red; exit 1 }
 log "[SUCCESS] TEE for windows extracted." Green
-
-nl 2
-lognl "[INFO] Now will Download KernelSU NEXT and Magisk APK for ROOT access!" Cyan
-$magiskApk = Join-Path $rootApkDir "Magisk_v30.7.apk"
-Download-WithFallback "https://github.com/topjohnwu/Magisk/releases/download/v30.7/Magisk-v30.7.apk" "$BaseUrl/files/Magisk-v30.7.apk" $magiskApk "Magisk-v30.7.apk" | Out-Null
 
 if (-not [string]::IsNullOrEmpty($ConfigPath) -and (Test-Path $ConfigPath)) {
     print "Replacing $confFile from $ConfigPath"
@@ -1449,9 +1299,7 @@ if (-not [string]::IsNullOrEmpty($ConfigPath) -and (Test-Path $ConfigPath)) {
     print "`nUsing default $confFile"
 }
 
-Extract-MagiskTools -ApkPath $magiskApk | Out-Null
 Patch-TwrpRecovery -ConfArg $ConfigPath -TargetFolder $targetFolderPath -ImagesDir $imagesFolderPath
-Remove-Item -Path $magiskApk -Force -ErrorAction SilentlyContinue
 log "[INFO] Pure hybrid mode: skipping Magisk boot patching and Magisk APK bundling." DarkCyan
 
 Update-HashPairs -ConfFile $confFile -ImagesDir $imagesFolderPath
@@ -1471,15 +1319,23 @@ if ($isFastbootRom -eq 1) {
     print "Parsed date (Metadata): $parsedBuildDate"
 } else {
     log "[INFO] Extracting build date from ROM..`n" DarkCyan
-    $superUnix = (Join-Path $imagesFolderPath "super.img") -replace '\\', '/'
-    $bb = $busyboxPath -replace '\\', '/'
-    $rawBd = & $busyboxPath sh -c "'$bb' strings '$superUnix' | '$bb' grep -m 1 'build.date=' | '$bb' cut -d'=' -f2" 2>$null
-    if ($rawBd) {
-        $cleaned = ($rawBd -creplace '\s+[A-Z]{2,5}\s+', ' ' -replace '\s+', ' ').Trim()
+    if (-not [string]::IsNullOrEmpty($otaTimestamp)) {
         try {
-            $dt = [DateTime]::ParseExact($cleaned, "ddd MMM d HH:mm:ss yyyy", [System.Globalization.CultureInfo]::InvariantCulture)
+            $dt = [DateTimeOffset]::FromUnixTimeSeconds([long]$otaTimestamp).UtcDateTime
             $parsedBuildDate = $dt.ToString("dd MMM yyyy", [System.Globalization.CultureInfo]::InvariantCulture)
         } catch {}
+    }
+    if ([string]::IsNullOrEmpty($parsedBuildDate)) {
+        $superUnix = (Join-Path $imagesFolderPath "super.img") -replace '\\', '/'
+        $bb = $busyboxPath -replace '\\', '/'
+        $rawBd = & $busyboxPath sh -c "'$bb' strings '$superUnix' | '$bb' grep -m 1 'build.date=' | '$bb' cut -d'=' -f2" 2>$null
+        if ($rawBd) {
+            $cleaned = ($rawBd -creplace '\s+[A-Z]{2,5}\s+', ' ' -replace '\s+', ' ').Trim()
+            try {
+                $dt = [DateTime]::ParseExact($cleaned, "ddd MMM d HH:mm:ss yyyy", [System.Globalization.CultureInfo]::InvariantCulture)
+                $parsedBuildDate = $dt.ToString("dd MMM yyyy", [System.Globalization.CultureInfo]::InvariantCulture)
+            } catch {}
+        }
     }
     print "Parsed date: $parsedBuildDate"
 }
@@ -1538,6 +1394,7 @@ $cTxt2 = Get-Content $confFile -Raw -Encoding UTF8
 $cTxt2 = [regex]::Replace($cTxt2, '(?m)^VERIFY_SUPER=.*', "VERIFY_SUPER=$verifySuper  # set 1 to enable slow super.img extraction and hashing")
 Write-Utf8NoBom -Path $confFile -Content ($cTxt2 -replace "`r`n", "`n")
 
+if ($rootType -in 0..4) { $null = New-Item -Path $rootApkDir -ItemType Directory -Force }
 switch ($rootType) {
     0 {
         $rootStr = "Root with (KSU-N - Kernel SU NEXT v3.3.0)"
@@ -1568,8 +1425,7 @@ switch ($rootType) {
         $rootStr = "Without root"
     }
     default {
-        $rootStr = "Root with (KSU-N - Kernel SU NEXT v3.3.0)"
-        Download-WithFallback "https://github.com/KernelSU-Next/KernelSU-Next/releases/download/v3.3.0/KernelSU_Next_v3.3.0-spoofed_33214-release.apk" "$BaseUrl/files/KernelSU_Next_v3.3.0.apk" (Join-Path $rootApkDir "KernelSU_Next_v3.3.0.apk") "KernelSU_Next_v3.3.0.apk" | Out-Null
+        $rootStr = "Without root"
     }
 }
 
@@ -1583,5 +1439,14 @@ print "[SUCCESS] Cleanup complete." Green
 
 log "[NOTE] you can also change configrations in META-INF/autoinstaller.conf file anytime!" Yellow
 log "[COMPLETED] Auto-Installer-Forge process finished successfully!`n" Yellow
-Write-Utf8NoBom -Path (Join-Path $OriginalDir "final_product_path.txt") -Content ($targetFolderPath + "`n")
+if (Test-Path $rootApkDir) {
+    if ((Get-ChildItem -Path $rootApkDir -Force | Measure-Object).Count -eq 0) {
+        Remove-Item -Path $rootApkDir -Force -ErrorAction SilentlyContinue
+    }
+}
+try {
+    Write-Utf8NoBom -Path (Join-Path $OriginalDir "final_product_path.txt") -Content ($targetFolderPath + "`n")
+} catch {
+    Write-Utf8NoBom -Path (Join-Path $outDir "final_product_path.txt") -Content ($targetFolderPath + "`n")
+}
 exit 0

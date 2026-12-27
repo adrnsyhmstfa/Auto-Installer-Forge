@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 #
 # Copyright (C) 2025-26 https://github.com/ArKT-7/Auto-Installer-Forge
 #
@@ -16,6 +16,7 @@ URL_FONT2="$BASE_URL/bin/figlet_fonts/nancyj.flf"
 URL_FONT3="$BASE_URL/bin/figlet_fonts/sblood.flf"
 URL_7ZZS="$BASE_URL/bin/linux_arm64/7zzs"
 URL_SIMG2IMG="$BASE_URL/bin/linux_arm64/simg2img"
+URL_MAGISKBOOT="$BASE_URL/bin/linux_arm64/magiskboot"
 
 ORIGINAL_DIR="$PWD"
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -34,8 +35,7 @@ WORK_DIR="/sdcard/Auto-Installer-Forge"
 if [ -z "$ORIGINAL_DIR" ] || [ ! -d "$ORIGINAL_DIR" ]; then
   ORIGINAL_DIR="$WORK_DIR"
 fi
-MAGISK_DIR="$BIN_DIR/magisk_patch"
-mkdir -p "$BIN_DIR" "$WORK_DIR" "$MAGISK_DIR"
+mkdir -p "$BIN_DIR" "$WORK_DIR"
 # echo -e "BIN_DIR=$BIN_DIR"
 # echo -e "WORK_DIR=$WORK_DIR"
 # echo -e "MAGISK_DIR=$MAGISK_DIR"
@@ -58,7 +58,7 @@ download_and_set_permissions() {
         return 0
     fi
     log "[INFO] Downloading $(basename "$dest_file")..."
-    curl -L -# -o "$dest_file" "$url" || { log "[ERROR] Failed to download $(basename "$dest_file")"; exit 1; }
+    curl -fL --retry 3 --retry-delay 2 -# -o "$dest_file" "$url" || { log "[ERROR] Failed to download $(basename "$dest_file")"; exit 1; }
     chmod +x "$dest_file"
     echo -e "[SUCCESS] $(basename "$dest_file") ready."
 }
@@ -66,9 +66,13 @@ download_and_set_permissions() {
 # Function to download files without setting permissions
 download_file() {
     local url=$1 dest_file=$2
-    #echo -e "[INFO] Downloading $(basename "$dest_file")..."
-    curl -L -# -o "$dest_file" "$url" || { log "[ERROR] Failed to download $(basename "$dest_file")"; }
+    if ! curl -fL --retry 3 --retry-delay 2 -# -o "$dest_file" "$url"; then
+        log "[ERROR] Failed to download $(basename "$dest_file")"
+        rm -f "$dest_file"
+        return 1
+    fi
     echo -e "[SUCCESS] $(basename "$dest_file") downloaded."
+    return 0
 }
 
 # Function to extract checksum from file
@@ -160,41 +164,14 @@ download_with_fallback() {
     fi
 }
 
-# Function to extract magiskboot and libs
-extract_magisk_tools() {
-    log "[INFO] Extracting Magisk tools..."
-
-    # Unzip only assets and lib folders; if unzip fails, exit
-    if ! $BIN_DIR/7zzs x "$TARGET_DIR/ROOT_APK_INSTALL_THIS_ONLY/$1" "assets/*" "lib/*" -o"$MAGISK_DIR" -y > /dev/null; then
-        log "[ERROR] Failed to unzip Magisk APK"
-        return 1
-    fi
-
-    ARCH_DIR="arm64-v8a"
-    LIB_PATH="$MAGISK_DIR/lib/$ARCH_DIR"
-    if [ -d "$LIB_PATH" ]; then
-        for file in "$LIB_PATH"/*.so; do
-            [ -f "$file" ] || continue
-            new_name=$(basename "$file" | $BIN_DIR/busybox sed -E 's/^lib(.*)\.so$/\1/')
-            mv "$file" "$MAGISK_DIR/assets/$new_name"
-        done
-    else
-        log "[ERROR] Library folder not found for $ARCH_DIR"
-        return 1
-    fi
-    chmod -R +x "$MAGISK_DIR/assets/"
-    export MAGISKBOOT="$MAGISK_DIR/assets/magiskboot"
-    return 0
-}
-
-# Function to patch boot and vendor_boot for TWRP Recovery
+# Function to merge OrangeFox R12.9 (taoyao) into vendor_boot.img using in-place magiskboot cpio
 patch_twrp_recovery() {
     if [ -n "$1" ] && [ -f "$1" ]; then
-         INSTALL_TWRP=$(grep '^INSTALL_TWRP=' "$1" | cut -d'=' -f2 | $BIN_DIR/busybox awk '{print $1}')
+        INSTALL_TWRP=$(grep -E '^(INSTALL_ORANGEFOX|INSTALL_TWRP)=' "$1" | tail -n 1 | cut -d'=' -f2 | $BIN_DIR/busybox awk '{print $1}')
     fi
 
     if [ -z "$INSTALL_TWRP" ]; then
-        echo -e "\nDo you want to integrate a Custom Recovery (TWRP) Ramdisk (Ensure kernel supports it)"
+        echo -e "\nDo you want to integrate OrangeFox Recovery R12.9 (taoyao) into vendor_boot.img?"
         echo -e "1) Yes"
         echo -e "2) No"
         while true; do
@@ -206,124 +183,164 @@ patch_twrp_recovery() {
                 *) echo "Invalid option." ;;
             esac
         done
-        #update_field "INSTALL_TWRP" "Install TWRP" "$INSTALL_TWRP"
     fi
 
-    [ "$INSTALL_TWRP" -ne 1 ] && return 0
+    [ "${INSTALL_TWRP:-0}" -ne 1 ] && return 0
+
     local OFOX_URL="${RECOVERY_ZIP_URL:-https://sourceforge.net/projects/ammarbahtiarasli/files/recovery/OrangeFox/OrangeFox-R12.9_A16-Stable-20261203-taoyao.zip/download}"
     local OFOX_ZIP="$BIN_DIR/orangefox_taoyao.zip"
-    local WORK_ROOT="$TARGET_DIR/ofox_patch_work"
+    local WORK_ROOT="$BIN_DIR/ofox_patch_work"
     local WORK_VENDOR="$WORK_ROOT/vendor"
-    local WORK_FOX="$WORK_ROOT/fox"
-    local WORK_ORIG="$WORK_ROOT/orig_ramdisk"
+    local WORK_EXT="$WORK_ROOT/ext"
     local VENDOR_BOOT_IMG="$TARGET_DIR/images/vendor_boot.img"
     local MAX_VBOOT_SIZE=100663296 # 96 MB (BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE for taoyao)
+    local MB="$BIN_DIR/magiskboot"
 
     if [ ! -f "$VENDOR_BOOT_IMG" ]; then
         log "[WARNING] vendor_boot.img not found, skipping OrangeFox integration..."
         return 0
     fi
-
-    if [ -z "$MAGISKBOOT" ] || [ ! -f "$MAGISKBOOT" ]; then
-        MAGISKBOOT="$MAGISK_DIR/assets/magiskboot"
-    fi
-    if [ ! -x "$MAGISKBOOT" ]; then
-        log "[WARNING] magiskboot not executable, skipping OrangeFox integration..."
+    if [ ! -x "$MB" ]; then
+        log "[WARNING] magiskboot not executable at $MB, skipping OrangeFox integration..."
         return 0
     fi
 
     log "[INFO] Downloading OrangeFox Recovery (taoyao)..."
-    if ! curl -L --retry 3 --retry-delay 3 -o "$OFOX_ZIP" "$OFOX_URL"; then
+    if ! curl -fL --retry 3 --retry-delay 3 -o "$OFOX_ZIP" "$OFOX_URL"; then
         log "[WARNING] Failed to download OrangeFox zip, skipping recovery integration..."
+        rm -f "$OFOX_ZIP"
         return 0
     fi
 
     $BIN_DIR/busybox rm -rf "$WORK_ROOT"
-    $BIN_DIR/busybox mkdir -p "$WORK_VENDOR" "$WORK_FOX" "$WORK_ORIG"
+    $BIN_DIR/busybox mkdir -p "$WORK_VENDOR" "$WORK_EXT"
 
     log "[INFO] Extracting fox_vendor_ramdisk.cpio.gz..."
     if ! $BIN_DIR/7zzs e "$OFOX_ZIP" "fox_vendor_ramdisk.cpio.gz" -o"$WORK_ROOT" -y > /dev/null 2>&1 || [ ! -s "$WORK_ROOT/fox_vendor_ramdisk.cpio.gz" ]; then
         log "[WARNING] fox_vendor_ramdisk.cpio.gz not found in recovery zip, skipping..."
-        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT" "$OFOX_ZIP"
         return 0
     fi
 
     log "[INFO] Decompressing OrangeFox vendor ramdisk..."
-    if ! "$MAGISKBOOT" decompress "$WORK_ROOT/fox_vendor_ramdisk.cpio.gz" "$WORK_ROOT/fox_ramdisk.cpio" > "$WORK_ROOT/decompress.log" 2>&1; then
+    if ! "$MB" decompress "$WORK_ROOT/fox_vendor_ramdisk.cpio.gz" "$WORK_ROOT/fox_ramdisk.cpio" > "$WORK_ROOT/decompress.log" 2>&1 || [ ! -s "$WORK_ROOT/fox_ramdisk.cpio" ]; then
         log "[WARNING] Failed to decompress fox_vendor_ramdisk.cpio.gz, skipping..."
-        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT" "$OFOX_ZIP"
         return 0
     fi
 
     log "[INFO] Unpacking ROM vendor_boot.img..."
-    if ! cd "$WORK_VENDOR"; then log "[ERROR] Work dir error, skipping..."; return 0; fi
-    if ! "$MAGISKBOOT" unpack -h "$VENDOR_BOOT_IMG" > "$WORK_ROOT/unpack.log" 2>&1 || [ ! -f "ramdisk.cpio" ] || [ ! -f "dtb" ]; then
+    if ! (
+        cd "$WORK_VENDOR" && "$MB" unpack -h "$VENDOR_BOOT_IMG" > "$WORK_ROOT/unpack.log" 2>&1
+    ) || [ ! -f "$WORK_VENDOR/ramdisk.cpio" ] || [ ! -f "$WORK_VENDOR/dtb" ]; then
         log "[WARNING] Failed to unpack vendor_boot.img (missing ramdisk.cpio or dtb), skipping..."
-        cd "$ORIGINAL_DIR"
-        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT" "$OFOX_ZIP"
         return 0
     fi
 
-    if ! "$MAGISKBOOT" cpio "ramdisk.cpio" "exists system/bin/recovery" 2>/dev/null && \
-       ! "$MAGISKBOOT" cpio "ramdisk.cpio" "exists sbin/recovery" 2>/dev/null; then
+    if ! "$MB" cpio "$WORK_VENDOR/ramdisk.cpio" "exists system/bin/recovery" 2>/dev/null && \
+       ! "$MB" cpio "$WORK_VENDOR/ramdisk.cpio" "exists sbin/recovery" 2>/dev/null; then
         log "[WARNING] ROM vendor_boot does not contain recovery binary (not A15+ vendor_boot-as-recovery). Leaving vendor_boot untouched."
-        cd "$ORIGINAL_DIR"
-        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT" "$OFOX_ZIP"
         return 0
     fi
 
-    log "[INFO] Merging ROM first_stage_ramdisk, fstab.*, and kernel modules into OrangeFox ramdisk..."
-    local CPIO_BIN
-    if command -v cpio >/dev/null 2>&1; then
-        CPIO_BIN="cpio"
-    else
-        CPIO_BIN="$BIN_DIR/busybox cpio"
-    fi
+    log "[INFO] Merging ROM first_stage_ramdisk, fstab.*, and kernel modules in-place via magiskboot cpio..."
+    local ls_file="$WORK_ROOT/orig_ls.txt"
+    local dirs_file="$WORK_ROOT/cpio_dirs.txt"
+    local add_file="$WORK_ROOT/cpio_add.txt"
+    local ext_file="$WORK_ROOT/cpio_ext.txt"
+    : > "$dirs_file"
+    : > "$add_file"
+    : > "$ext_file"
 
-    cd "$WORK_FOX" || { cd "$ORIGINAL_DIR"; $BIN_DIR/busybox rm -rf "$WORK_ROOT"; return 0; }
-    if ! $CPIO_BIN -idm < "$WORK_ROOT/fox_ramdisk.cpio" > "$WORK_ROOT/fox_cpio.log" 2>&1; then
-        log "[WARNING] Failed to extract OrangeFox ramdisk.cpio, keeping original vendor_boot..."
-        cd "$ORIGINAL_DIR"
-        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+    if ! "$MB" cpio "$WORK_VENDOR/ramdisk.cpio" "ls -r" > "$ls_file" 2>"$WORK_ROOT/ls.log"; then
+        log "[WARNING] Failed to list ROM vendor_boot ramdisk entries, keeping original..."
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT" "$OFOX_ZIP"
         return 0
     fi
 
-    cd "$WORK_ORIG" || { cd "$ORIGINAL_DIR"; $BIN_DIR/busybox rm -rf "$WORK_ROOT"; return 0; }
-    if ! $CPIO_BIN -idm < "$WORK_VENDOR/ramdisk.cpio" > "$WORK_ROOT/orig_cpio.log" 2>&1; then
-        log "[WARNING] Failed to extract ROM vendor_boot ramdisk.cpio, keeping original vendor_boot..."
-        cd "$ORIGINAL_DIR"
-        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
-        return 0
-    fi
-
-    for entry in first_stage_ramdisk lib/modules vendor/lib/modules; do
-        if [ -d "$WORK_ORIG/$entry" ]; then
-            $BIN_DIR/busybox mkdir -p "$WORK_FOX/$entry"
-            $BIN_DIR/busybox cp -af "$WORK_ORIG/$entry/." "$WORK_FOX/$entry/"
-        elif [ -e "$WORK_ORIG/$entry" ]; then
-            $BIN_DIR/busybox mkdir -p "$WORK_FOX/$(dirname "$entry")"
-            $BIN_DIR/busybox cp -af "$WORK_ORIG/$entry" "$WORK_FOX/$entry"
+    local idx=0 TAB ftype dir_walk mode tmp_f perm uid gid sz rdev entry
+    TAB="$(printf '\t')"
+    while IFS="$TAB" read -r perm uid gid sz rdev entry; do
+        [ -z "$entry" ] && continue
+        case "$entry" in
+            first_stage_ramdisk|first_stage_ramdisk/*|lib/modules|lib/modules/*|vendor/lib/modules|vendor/lib/modules/*|fstab.*) ;;
+            *) continue ;;
+        esac
+        case "$entry" in
+            *" "*) continue ;;
+        esac
+        ftype="${perm%"${perm#?}"}"
+        dir_walk=""
+        case "$ftype" in
+            d) dir_walk="$entry" ;;
+            -) dir_walk="${entry%/*}"; [ "$dir_walk" = "$entry" ] && dir_walk="" ;;
+            l)
+                log "[WARNING] Skipping symlink entry in vendor_boot merge: $entry"
+                continue
+                ;;
+            *) continue ;;
+        esac
+        while [ -n "$dir_walk" ]; do
+            echo "mkdir 0755 $dir_walk" >> "$dirs_file"
+            case "$dir_walk" in
+                */*) dir_walk="${dir_walk%/*}" ;;
+                *) dir_walk="" ;;
+            esac
+        done
+        if [ "$ftype" = "-" ]; then
+            idx=$((idx + 1))
+            tmp_f="$WORK_EXT/item_$idx"
+            case "$perm" in
+                *x*) mode=0755 ;;
+                *) mode=0644 ;;
+            esac
+            echo "extract $entry $tmp_f" >> "$ext_file"
+            echo "add $mode $entry $tmp_f" >> "$add_file"
         fi
-    done
-    for fstab in "$WORK_ORIG"/fstab.*; do
-        if [ -e "$fstab" ]; then
-            $BIN_DIR/busybox cp -af "$fstab" "$WORK_FOX/"
-        fi
-    done
+    done < "$ls_file"
 
-    cd "$WORK_FOX" || { cd "$ORIGINAL_DIR"; $BIN_DIR/busybox rm -rf "$WORK_ROOT"; return 0; }
-    if ! find . -mindepth 1 | $CPIO_BIN -o -H newc > "$WORK_VENDOR/ramdisk.cpio" 2>"$WORK_ROOT/repack_cpio.log"; then
-        log "[WARNING] Failed to build merged OrangeFox ramdisk.cpio, keeping original vendor_boot..."
-        cd "$ORIGINAL_DIR"
-        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+    run_mb_cpio_batch() {
+        local target="$1" cmd_list="$2" log_out="$3"
+        [ -s "$cmd_list" ] || return 0
+        local batch=()
+        while IFS= read -r cmd; do
+            [ -z "$cmd" ] && continue
+            batch+=("$cmd")
+            if [ "${#batch[@]}" -ge 40 ]; then
+                "$MB" cpio "$target" "${batch[@]}" >> "$log_out" 2>&1 || return 1
+                batch=()
+            fi
+        done < "$cmd_list"
+        if [ "${#batch[@]}" -gt 0 ]; then
+            "$MB" cpio "$target" "${batch[@]}" >> "$log_out" 2>&1 || return 1
+        fi
+        return 0
+    }
+
+    local dirs_uniq="$WORK_ROOT/cpio_dirs_uniq.txt"
+    $BIN_DIR/busybox awk '!seen[$0]++' "$dirs_file" | $BIN_DIR/busybox awk '{ print length, $0 }' | sort -n | cut -d' ' -f2- > "$dirs_uniq"
+
+    if ! run_mb_cpio_batch "$WORK_VENDOR/ramdisk.cpio" "$ext_file" "$WORK_ROOT/ext.log"; then
+        log "[WARNING] Failed extracting ROM vendor_boot extras, keeping original..."
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT" "$OFOX_ZIP"
+        return 0
+    fi
+    if ! run_mb_cpio_batch "$WORK_ROOT/fox_ramdisk.cpio" "$dirs_uniq" "$WORK_ROOT/merge.log" || \
+       ! run_mb_cpio_batch "$WORK_ROOT/fox_ramdisk.cpio" "$add_file" "$WORK_ROOT/merge.log"; then
+        log "[WARNING] Failed injecting ROM extras into OrangeFox ramdisk, keeping original..."
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT" "$OFOX_ZIP"
         return 0
     fi
 
-    cd "$WORK_VENDOR" || { cd "$ORIGINAL_DIR"; $BIN_DIR/busybox rm -rf "$WORK_ROOT"; return 0; }
-    if ! "$MAGISKBOOT" repack "$VENDOR_BOOT_IMG" "$WORK_VENDOR/new-vendor_boot.img" > "$WORK_ROOT/repack.log" 2>&1 || [ ! -s "$WORK_VENDOR/new-vendor_boot.img" ]; then
+    $BIN_DIR/busybox cp -f "$WORK_ROOT/fox_ramdisk.cpio" "$WORK_VENDOR/ramdisk.cpio"
+
+    if ! (
+        cd "$WORK_VENDOR" && "$MB" repack "$VENDOR_BOOT_IMG" "$WORK_VENDOR/new-vendor_boot.img" > "$WORK_ROOT/repack.log" 2>&1
+    ) || [ ! -s "$WORK_VENDOR/new-vendor_boot.img" ]; then
         log "[WARNING] Failed to repack vendor_boot.img with OrangeFox, keeping original..."
-        cd "$ORIGINAL_DIR"
-        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT" "$OFOX_ZIP"
         return 0
     fi
 
@@ -331,61 +348,13 @@ patch_twrp_recovery() {
     NEW_SIZE=$(wc -c < "$WORK_VENDOR/new-vendor_boot.img")
     if [ "$NEW_SIZE" -gt "$MAX_VBOOT_SIZE" ]; then
         log "[ERROR] Repacked vendor_boot.img ($NEW_SIZE bytes) exceeds taoyao partition size ($MAX_VBOOT_SIZE bytes)! Keeping original."
-        cd "$ORIGINAL_DIR"
-        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT" "$OFOX_ZIP"
         return 0
     fi
 
     $BIN_DIR/busybox mv -f "$WORK_VENDOR/new-vendor_boot.img" "$VENDOR_BOOT_IMG"
     log "[SUCCESS] OrangeFox R12.9 integrated into vendor_boot.img ($NEW_SIZE / $MAX_VBOOT_SIZE bytes). boot.img untouched."
-    cd "$ORIGINAL_DIR"
     $BIN_DIR/busybox rm -rf "$WORK_ROOT" "$OFOX_ZIP"
-    return 0
-}
-
-# Function to patch boot.img with magisk
-patch_magisk_boot() {
-    log "[INFO] Patching boot.img with Magisk..\n"
-
-    # Ensure binary is extracted (idempotent check)
-    if [ -z "$MAGISKBOOT" ] || [ ! -f "$MAGISKBOOT" ]; then
-        # Fallback to extract if not done by TWRP patcher
-        extract_magisk_tools "$1" || return 1
-    fi
-
-    # Extract API version
-    sdk_version=$($BIN_DIR/busybox strings "$TARGET_DIR/images/super.img" | grep -m 1 'ro.build.version.sdk=' | cut -d'=' -f2)
-    if [ -z "$sdk_version" ]; then
-    sdk_version=36
-    fi
-    echo -e "API level is: $sdk_version"
-    # Extract ABI version
-    # abi_version=$(strings "$TARGET_DIR/images/super.img" | grep -m 1 'ro.product.cpu.abi=' | cut -d'=' -f2)
-    # if [ -z "$abi_version" ]; then
-    abi_version=arm64-v8a
-    # fi
-    # echo -e "API level is: $abi_version"
-
-    $BIN_DIR/busybox sed -i \
-    -e "s|API=\$(grep_get_prop ro.build.version.sdk)|API=$sdk_version|" \
-    -e "s|ABI=\$(grep_get_prop ro.product.cpu.abi)|ABI=$abi_version|" \
-    "$MAGISK_DIR/assets/util_functions.sh"
-
-    $BIN_DIR/busybox sed -i 's|echo -e "ui_print \$1\\nui_print" >> /proc/self/fd/\$OUTFD|echo -e "\$1"|' "$MAGISK_DIR/assets/util_functions.sh"
-    $BIN_DIR/busybox sed -i '1 s|^.*$|#!/system/bin/sh|' "$MAGISK_DIR/assets/boot_patch.sh"
-    $BIN_DIR/busybox sed -i 's/ui_print/echo -e/g' "$MAGISK_DIR/assets/boot_patch.sh"
-    # Keep Magisk's own preinit-device detection (do not hardcode nabu's "sda19" for taoyao)
-    log "[INFO] Leaving PREINITDEVICE auto-detection enabled for taoyao."
-
-    (cd "$MAGISK_DIR/assets" && "$BIN_DIR/busybox" sh ./boot_patch.sh "$TARGET_DIR/images/boot.img")
-
-    if [ -f "$MAGISK_DIR/assets/new-boot.img" ]; then
-        $BIN_DIR/busybox cp "$MAGISK_DIR/assets/new-boot.img" "$TARGET_DIR/images/magisk_boot.img"
-        log "[SUCCESS] Patching successful! Magisk boot image saved at: $TARGET_DIR/images/magisk_boot.img"
-    else
-        log "[ERROR] Patching unsuccessful. Please patch manually and add to /images folder..."
-        return 1
-    fi
     return 0
 }
 
@@ -410,10 +379,11 @@ update_field() {
         [ -z "$new_value" ] && new_value="$value"
     fi
 
-    escaped_new_value=$(printf '%s\n' "$new_value" | $BIN_DIR/busybox sed 's/[&/\]/\\&/g')
+    escaped_new_value=$(printf '%s\n' "$new_value" | $BIN_DIR/busybox sed 's/[&|\\]/\\&/g')
+    escaped_comment=$(printf '%s\n' "$comment" | $BIN_DIR/busybox sed 's/[&|\\]/\\&/g')
 
     new_line="$field=\"${escaped_new_value}\""
-    [ -n "$comment" ] && new_line="$new_line $comment"
+    [ -n "$comment" ] && new_line="$new_line $escaped_comment"
 
     $BIN_DIR/busybox sed -i "s|^$field=.*|$new_line|" "$CONF_FILE"
 
@@ -441,10 +411,7 @@ get_rom_zip_path() {
             echo "payload"
         elif echo "$zip_content" | grep -qE "super\.(img|zst|img\.zst)"; then
             echo "fastboot"
-        # else
-        #     echo -e "\n[DEBUG] Unkonwn ROM type for: $(basename "$zip_file")" >&2
-        #     echo -e "ZIP CONTENTS\n" >&2
-        #     echo "$zip_content" >&2
+        else
             echo "unknown"
         fi
     }
@@ -536,7 +503,7 @@ get_rom_zip_path() {
 }
 
 
-echo -e "\nAutomating ROM conversion for easy Fastboot/Recovery flashing for Xiaomi Pad 5 (more devices planned)\n"
+echo -e "\nAutomating ROM conversion for easy Fastboot/Recovery flashing for Xiaomi 12 Lite 5G (taoyao)\n"
 echo -e "This script is Written and Made By °⊥⋊ɹ∀°, Telegram - '@ArKT_7', Github - 'ArKT-7'\n"
 
 REQUIRED_SPACE_KB=15000000
@@ -559,6 +526,7 @@ download_and_set_permissions "$URL_FONT2" "$BIN_DIR/nancyj.flf"
 download_and_set_permissions "$URL_FONT3" "$BIN_DIR/sblood.flf"
 download_and_set_permissions "$URL_7ZZS" "$BIN_DIR/7zzs"
 download_and_set_permissions "$URL_SIMG2IMG" "$BIN_DIR/simg2img"
+download_and_set_permissions "$URL_MAGISKBOOT" "$BIN_DIR/magiskboot"
 
 # URL to the checksum file
 CHECKSUM_FILE="$BIN_DIR/checksum.arkt"
@@ -624,10 +592,10 @@ if get_rom_zip_path "$1"; then
     log "[INFO] Selected $ROM_TYPE ZIP: $SELECTED_ZIP_FILE"
     export SELECTED_PAYLOAD_ZIP="$SELECTED_ZIP_FILE"
     if [ "$ROM_TYPE" = "fastboot" ]; then
-        IS_FASTBOOT_ROM=1
-    else
-        IS_FASTBOOT_ROM=0
+        log "[ERROR] Fastboot ROM mode is DISABLED for taoyao! Only AOSP payload.bin OTA ZIPs are supported."
+        exit 1
     fi
+    IS_FASTBOOT_ROM=0
 else
     log "[ERROR] No valid zip selected. Exiting.\n"
     exit 1
@@ -652,6 +620,26 @@ if [ "$ROM_TYPE" = "payload" ]; then
     fi
     mv "$TARGET_DIR"/extracted_*/* "$TARGET_DIR"/
     rm -rf "$TARGET_DIR"/extracted_*
+    # Check OTA metadata for pre-device and timestamp fallback
+    OTA_META_FILE="$BIN_DIR/ota_metadata"
+    OTA_TIMESTAMP=""
+    rm -f "$OTA_META_FILE"
+    if $BIN_DIR/7zzs e -so "$SELECTED_ZIP_FILE" "META-INF/com/android/metadata" > "$OTA_META_FILE" 2>/dev/null && [ -s "$OTA_META_FILE" ]; then
+        OTA_PRE_DEVICE=$(grep "^pre-device=" "$OTA_META_FILE" | head -n 1 | cut -d"=" -f2 | tr -d "\r")
+        if [ -n "$OTA_PRE_DEVICE" ] && ! echo "$OTA_PRE_DEVICE" | grep -q "taoyao"; then
+            log "[WARNING] OTA metadata pre-device is '$OTA_PRE_DEVICE' (expected taoyao)!"
+        elif [ -n "$OTA_PRE_DEVICE" ]; then
+            log "[SUCCESS] OTA metadata verified pre-device: $OTA_PRE_DEVICE"
+        fi
+        OTA_TIMESTAMP=$(grep "^post-timestamp=" "$OTA_META_FILE" | head -n 1 | cut -d"=" -f2 | tr -d "\r")
+    fi
+    # Validate required taoyao partition images exist before repacking super.img
+    for req_img in boot.img dtbo.img vendor_boot.img vbmeta.img vbmeta_system.img system.img vendor.img; do
+        if [ ! -f "$TARGET_DIR/$req_img" ]; then
+            log "[ERROR] Required taoyao image '$req_img' missing after payload.bin extraction!"
+            exit 1
+        fi
+    done
 
 else
     log "[INFO] Fastboot ROM detected. Extracting all files Please wait..."
@@ -786,9 +774,23 @@ if [ "${VERIFY_SUPER:-0}" -eq 1 ]; then
     echo -e "[SUCCESS] Checksums generated."
 fi
 
+if [ "${#part_files[@]}" -eq 0 ]; then
+    log "[ERROR] No dynamic partition images found for super.img!"
+    exit 1
+fi
 log "[INFO] Calculating total partition size with buffer..."
-TOTAL_SIZE=$($BIN_DIR/busybox du -b "${part_files[@]}" | $BIN_DIR/busybox awk '{sum += $1} END {print sum + (24 * 1024 * 1024); exit}')
-echo -e "Total size (with buffer): $TOTAL_SIZE"
+RAW_SUM=$($BIN_DIR/busybox du -b "${part_files[@]}" | $BIN_DIR/busybox awk '{sum += $1} END {print sum}')
+MAX_GROUP_SIZE=9122611200
+MAX_SUPER_SIZE=9126805504
+if [ "$RAW_SUM" -gt "$MAX_GROUP_SIZE" ]; then
+    log "[ERROR] Combined dynamic partitions ($RAW_SUM bytes) exceed taoyao qti_dynamic_partitions limit ($MAX_GROUP_SIZE bytes)!"
+    exit 1
+fi
+TOTAL_SIZE=$((RAW_SUM + 24 * 1024 * 1024))
+if [ "$TOTAL_SIZE" -gt "$MAX_SUPER_SIZE" ]; then
+    TOTAL_SIZE=$MAX_SUPER_SIZE
+fi
+echo -e "Total size (with buffer, capped at super): $TOTAL_SIZE"
 
 log "[INFO] Creating super.img..."
 echo " "
@@ -822,12 +824,12 @@ $BIN_DIR/lpmake \
     --group ${group_b}:9122611200 \
     "${partition_args[@]}" \
     --virtual-ab \
-    --output "$TARGET_DIR/super.img"
+    --output "$TARGET_DIR/super.img" || { log "[ERROR] lpmake failed! Aborting."; exit 1; }
 
 log "[SUCCESS] super.img created."
 
 log "[INFO] Truncating super.img..."
-$BIN_DIR/busybox truncate -s "$TOTAL_SIZE" "$TARGET_DIR/super.img"
+$BIN_DIR/busybox truncate -s "$TOTAL_SIZE" "$TARGET_DIR/super.img" || { log "[ERROR] truncate failed! Aborting."; exit 1; }
 echo -e "[SUCCESS] Truncation complete."
 
 log "[INFO] Cleaning up extracted img's..."
@@ -852,11 +854,14 @@ if [ "${VERIFY_SUPER:-0}" -eq 1 ]; then
     echo -e "[SUCCESS] Checksums generated."
 
     log "[INFO] Normalizing checksums for comparison..."
-    $BIN_DIR/busybox sed -E "s|(_a)?\.img|.img|" "$TARGET_DIR/original_checksums.txt" | $BIN_DIR/busybox sed -E "s|$TARGET_DIR|/tmp|" > "$TARGET_DIR/original_checksums_norm.txt"
-    $BIN_DIR/busybox sed -E "s|(_a)?\.img|.img|" "$TARGET_DIR/new_checksums.txt" | $BIN_DIR/busybox sed -E "s|$TARGET_DIR/super_extracted|/tmp|" > "$TARGET_DIR/new_checksums_norm.txt"
+    $BIN_DIR/busybox awk '{sub(/.*\//,"",$2); sub(/_a\.img$/,".img",$2); print $1, $2}' "$TARGET_DIR/original_checksums.txt" > "$TARGET_DIR/original_checksums_norm.txt"
+    $BIN_DIR/busybox awk '{sub(/.*\//,"",$2); sub(/_a\.img$/,".img",$2); print $1, $2}' "$TARGET_DIR/new_checksums.txt" > "$TARGET_DIR/new_checksums_norm.txt"
 
     log "[INFO] Comparing checksums..."
-    $BIN_DIR/busybox diff "$TARGET_DIR/original_checksums_norm.txt" "$TARGET_DIR/new_checksums_norm.txt" || log "[WARNING] Checksum mismatch detected!"
+    if ! $BIN_DIR/busybox diff "$TARGET_DIR/original_checksums_norm.txt" "$TARGET_DIR/new_checksums_norm.txt"; then
+        log "[ERROR] super.img checksum mismatch detected! Aborting."
+        exit 1
+    fi
     echo -e "[SUCCESS] Checksum comparison complete."
     
     log "[INFO] Cleaning up verification files..."
@@ -877,15 +882,8 @@ $BIN_DIR/busybox mkdir -p "$TARGET_DIR/META-INF/com/arkt"
 $BIN_DIR/busybox mkdir -p "$TARGET_DIR/bin/windows/platform-tools"
 $BIN_DIR/busybox mkdir -p "$TARGET_DIR/bin/windows/log-tool" 
 $BIN_DIR/busybox mkdir -p "$TARGET_DIR/bin/linux/platform-tools" 
-$BIN_DIR/busybox mkdir -p "$TARGET_DIR/ROOT_APK_INSTALL_THIS_ONLY"
 $BIN_DIR/busybox mv "$TARGET_DIR"/*.img "$TARGET_DIR/images/"
 
-#still gotta upload to mirror location for fallback
-download_with_fallback \
-    "$BASE_URL/files/userdata.img" \
-    "$BASE_URL/files/userdata.img" \
-    "$TARGET_DIR/images/userdata.img" \
-    "userdata.img"
 	
 download_with_fallback \
     "$BASE_URL/files/empty_frp.img" \
@@ -995,7 +993,7 @@ download_with_fallback \
     "platform-tools-latest-linux.zip"
 	
 echo -e "[INFO] Extracting Linux platform-tools..."
-$BIN_DIR/7zzs x "$TARGET_DIR/bin/linux/platform-tools-linux.zip" -o"$TARGET_DIR/bin/linux/" -y > /dev/null
+$BIN_DIR/7zzs x "$TARGET_DIR/bin/linux/platform-tools-linux.zip" -o"$TARGET_DIR/bin/linux/" -y > /dev/null || { log "[ERROR] Failed to extract Linux platform-tools!"; exit 1; }
 log "[SUCCESS] Linux platform-tools extracted.\n"
 
 download_with_fallback \
@@ -1005,7 +1003,7 @@ download_with_fallback \
     "platform-tools-latest-windows.zip"
 
 echo -e "[INFO] Extracting Windows platform-tools..."
-$BIN_DIR/7zzs x "$TARGET_DIR/bin/windows/platform-tools-windows.zip" -o"$TARGET_DIR/bin/windows/" -y > /dev/null
+$BIN_DIR/7zzs x "$TARGET_DIR/bin/windows/platform-tools-windows.zip" -o"$TARGET_DIR/bin/windows/" -y > /dev/null || { log "[ERROR] Failed to extract Windows platform-tools!"; exit 1; }
 log "[SUCCESS] Windows platform-tools extracted.\n"
 
 download_with_fallback \
@@ -1015,17 +1013,8 @@ download_with_fallback \
     "tee-win32.2023-11-27.zip"
 	
 echo -e "[INFO] Extracting tee for logging in windows..."
-$BIN_DIR/7zzs x "$TARGET_DIR/bin/windows/tee.zip" -o"$TARGET_DIR/bin/windows/log-tool/" -y > /dev/null
+$BIN_DIR/7zzs x "$TARGET_DIR/bin/windows/tee.zip" -o"$TARGET_DIR/bin/windows/log-tool/" -y > /dev/null || { log "[ERROR] Failed to extract Windows tee!"; exit 1; }
 log "[SUCCESS] TEE for windows extracted."
-
-log "[INFO] Now will Download KernelSU NEXT and Magisk APK for ROOT access!\n"
-
-download_with_fallback \
-    "https://github.com/topjohnwu/Magisk/releases/download/v30.7/Magisk-v30.7.apk" \
-    "$BASE_URL/files/Magisk-v30.7.apk" \
-    "$TARGET_DIR/ROOT_APK_INSTALL_THIS_ONLY/Magisk_v30.7.apk" \
-    "Magisk-v30.7.apk"
-
 
 CONF_FILE="$TARGET_DIR/META-INF/autoinstaller.conf"
 if [ -n "$2" ] && [ -f "$2" ]; then
@@ -1035,15 +1024,14 @@ else
     echo -e "\nUsing default $CONF_FILE"
 fi
 
-extract_magisk_tools "Magisk_v30.7.apk" || { log "[ERROR] Failed to extract magiskboot tool!"; exit 1; }
 patch_twrp_recovery "$2"
-rm -f "$TARGET_DIR/ROOT_APK_INSTALL_THIS_ONLY/Magisk_v30.7.apk"
 log "[INFO] Pure hybrid mode: skipping Magisk boot patching and Magisk APK bundling."
 
 IMAGES_DIR="$TARGET_DIR/images"
 
 # Generate the new HASH_PAIRS lines
-tmp_hashes=$(mktemp)
+tmp_hashes="$BIN_DIR/tmp_hashes"
+: > "$tmp_hashes"
 for img in "$IMAGES_DIR"/*.img; do
   [ -f "$img" ] || continue
   name=$(basename "$img")
@@ -1075,13 +1063,22 @@ if [ "$IS_FASTBOOT_ROM" -eq 1 ]; then
 
 else
     log "[INFO] Extracting build date from ROM..\n"
-    raw_build_date=$($BIN_DIR/busybox strings "$TARGET_DIR/images/super.img" | grep -m 1 'build.date=' | cut -d'=' -f2)
-    parsed_input=$(echo "$raw_build_date" | $BIN_DIR/busybox sed -E 's/ [A-Z]{3} / /')
-    parsed_build_date=$($BIN_DIR/busybox date -d "$parsed_input" -D "%a %b %d %T %Y" +"%d %b %Y")
+    if [ -n "$OTA_TIMESTAMP" ] && echo "$OTA_TIMESTAMP" | grep -qE '^[0-9]+$'; then
+        parsed_build_date=$($BIN_DIR/busybox date -d "@$OTA_TIMESTAMP" +"%d %b %Y" 2>/dev/null || true)
+    fi
+    if [ -z "$parsed_build_date" ]; then
+        raw_build_date=$($BIN_DIR/busybox strings "$TARGET_DIR/images/super.img" | grep -m 1 'build.date=' | cut -d'=' -f2)
+        parsed_input=$(echo "$raw_build_date" | $BIN_DIR/busybox sed -E 's/ [A-Z]{3} / /')
+        parsed_build_date=$($BIN_DIR/busybox date -d "$parsed_input" -D "%a %b %d %T %Y" +"%d %b %Y" 2>/dev/null || true)
+    fi
     echo -e "Parsed date: $parsed_build_date"
 fi
 
-update_field "BUILD_DATE" "Build date" "$parsed_build_date"
+if [ -n "$parsed_build_date" ]; then
+    update_field "BUILD_DATE" "Build date" "$parsed_build_date"
+else
+    log "[WARNING] Could not parse build date from ROM; keeping BUILD_DATE from config."
+fi
 
 log "[SUCCESS] Auto-Installer-Forge files processing finished!\n"
 
@@ -1133,6 +1130,9 @@ fi
 $BIN_DIR/busybox sed -i "s/^VERIFY_SUPER=.*/VERIFY_SUPER=${VERIFY_SUPER:-0}  # set 1 to enable slow super.img extraction and hashing/" "$CONF_FILE"
 
 case "$ROOT_TYPE" in
+  0|1|2|3|4) $BIN_DIR/busybox mkdir -p "$TARGET_DIR/ROOT_APK_INSTALL_THIS_ONLY" ;;
+esac
+case "$ROOT_TYPE" in
   0) root="Root with (KSU-N - Kernel SU NEXT v3.3.0)"
     log "[INFO] Selected Kernel SU NEXT v3.3.0, Downloading APK..."
     download_with_fallback \
@@ -1174,64 +1174,46 @@ case "$ROOT_TYPE" in
         "SukiSU_v3.1.6.apk"
     ;;
   5) root="Without root" ;;
-  *) root="Root with (KSU-N - Kernel SU NEXT v3.3.0)"
-    download_with_fallback \
-        "https://github.com/KernelSU-Next/KernelSU-Next/releases/download/v3.3.0/KernelSU_Next_v3.3.0-spoofed_33214-release.apk" \
-        "$BASE_URL/files/KernelSU_Next_v3.3.0.apk" \
-        "$TARGET_DIR/ROOT_APK_INSTALL_THIS_ONLY/KernelSU_Next_v3.3.0.apk" \
-        "KernelSU_Next_v3.3.0.apk"
-    ;;
+  *) root="Without root" ;;
 esac
 
 bases_linux=(install_forge_linux.sh update_forge_linux.sh)
 bases_windows=(install_forge_windows.bat update_forge_windows.bat)
 
-# Update root method in Linux flasher scripts
-$BIN_DIR/busybox sed -i "s|Root with idk|$root|g" "$CONF_FILE"
+# Update root method and maintainer safely (escape sed metacharacters)
+escaped_root=$(printf '%s\n' "$root" | $BIN_DIR/busybox sed 's/[&|\\]/\\&/g')
+$BIN_DIR/busybox sed -i "s|Root with idk|$escaped_root|g" "$CONF_FILE"
 for base in "${bases_linux[@]}"; do
   [ -f "$TARGET_DIR/$base" ] && \
-  $BIN_DIR/busybox sed -i "s/^root=\".*\"/root=\"$root\"/" "$TARGET_DIR/$base"
+  $BIN_DIR/busybox sed -i "s|^root=\".*\"|root=\"$escaped_root\"|" "$TARGET_DIR/$base"
 done
-# Update root method in Windows flasher scripts
 for base in "${bases_windows[@]}"; do
   [ -f "$TARGET_DIR/$base" ] && \
-  $BIN_DIR/busybox sed -i "s/^set root=.*/set root=$root/" "$TARGET_DIR/$base"
+  $BIN_DIR/busybox sed -i "s|^set \"root=.*\"|set \"root=$escaped_root\"|" "$TARGET_DIR/$base"
 done
 
-# Extract Rom Maintainer value from config
 maintainer=$(grep '^ROM_MAINTAINER=' "$CONF_FILE" | sed -n 's/^ROM_MAINTAINER="\([^"]*\)".*/\1/p')
-
-# Update Maintainer value in Linux flasher scripts
+escaped_maintainer=$(printf '%s\n' "$maintainer" | $BIN_DIR/busybox sed 's/[&|\\]/\\&/g')
 for base in "${bases_linux[@]}"; do
   [ -f "$TARGET_DIR/$base" ] && \
-  $BIN_DIR/busybox sed -i "s/^ROM_MAINTAINER=\".*\"/ROM_MAINTAINER=\"$maintainer\"/" "$TARGET_DIR/$base"
+  $BIN_DIR/busybox sed -i "s|^ROM_MAINTAINER=\".*\"|ROM_MAINTAINER=\"$escaped_maintainer\"|" "$TARGET_DIR/$base"
 done
-# Update Maintainer value in Windows flasher scripts
 for base in "${bases_windows[@]}"; do
   [ -f "$TARGET_DIR/$base" ] && \
-  $BIN_DIR/busybox sed -i "s/^set ROM_MAINTAINER=.*/set ROM_MAINTAINER=$maintainer/" "$TARGET_DIR/$base"
+  $BIN_DIR/busybox sed -i "s|^set \"ROM_MAINTAINER=.*\"|set \"ROM_MAINTAINER=$escaped_maintainer\"|" "$TARGET_DIR/$base"
 done
 
-# Extract ROM Name value from config
 line=$(grep "^ROM_NAME=" "$CONF_FILE")
-
-# Extract value and optional comment
 value=$(echo "$line" | $BIN_DIR/busybox sed -n 's/^ROM_NAME="\([^"]*\)".*/\1/p')
-#comment=$(echo "$line" | $BIN_DIR/busybox sed -n 's/^ROM_NAME="[^"]*"[[:space:]]*\(.*\)/\1/p')
-#echo -e "Current ROM Name: $value"
-#echo -e "Sanitized: $(echo "$value" | $BIN_DIR/busybox tr ' ' '_' | $BIN_DIR/busybox tr -cd '[:alnum:]_-')"
-
-# Sanitize ROM name by removing non-alphanum and replace space with _ underscore
 sanitized_name=$(echo "$value" | $BIN_DIR/busybox tr ' ' '_' | $BIN_DIR/busybox tr -cd '[:alnum:]_-')
+[ -z "$sanitized_name" ] && sanitized_name="ROM"
 
-# Generate ASCII and replace in autoinstaller.conf
-$BIN_DIR/figlet -f $BIN_DIR/standard.flf -w 100 $value > $BIN_DIR/ascii
-$BIN_DIR/busybox sed -i 's#\\#\\\\#g' $BIN_DIR/ascii
-$BIN_DIR/busybox sed -i 's/^/"/;s/$/"/' $BIN_DIR/ascii
-$BIN_DIR/busybox sed -i '/ASCII_ART_LINES=(/,/^)/ { /ASCII_ART_LINES=(/!{/^)/!d } }' "$CONF_FILE"
-$BIN_DIR/busybox sed -i "/ASCII_ART_LINES=(/r $BIN_DIR/ascii" "$CONF_FILE"
+# Generate ASCII art for autoinstaller.conf
+$BIN_DIR/figlet -f "$BIN_DIR/standard.flf" -w 100 "$value" > "$BIN_DIR/ascii"
+$BIN_DIR/busybox sed -i 's#\\#\\\\#g; s#"#\\"#g; s/^/"/; s/$/"/' "$BIN_DIR/ascii"
+$BIN_DIR/busybox sed -i '/^ASCII_ART_LINES=(/,/^)/ { /^ASCII_ART_LINES=(/!{/^)/!d } }' "$CONF_FILE"
+$BIN_DIR/busybox sed -i "/^ASCII_ART_LINES=(/r $BIN_DIR/ascii" "$CONF_FILE"
 
-# derp it...
 lowercase_derp=$(echo "$value" | $BIN_DIR/busybox tr '[:upper:]' '[:lower:]')
 if echo "$lowercase_derp" | $BIN_DIR/busybox grep -q "derp"; then
     FIGLET_FONT="$BIN_DIR/sblood.flf"
@@ -1239,49 +1221,67 @@ else
     FIGLET_FONT="$BIN_DIR/nancyj.flf"
 fi
 
-# Generate ASCII and replace in Linux flasher scripts
-rm -f $BIN_DIR/ascii
-$BIN_DIR/figlet -f $FIGLET_FONT -w 100 $value > $BIN_DIR/ascii
-$BIN_DIR/busybox sed -i '/^[[:space:]]*$/d' $BIN_DIR/ascii
-$BIN_DIR/busybox sed -i 's/^/    echo -e " /;s/$/"/' $BIN_DIR/ascii
-$BIN_DIR/busybox sed -i '1s/^/    echo\n/' $BIN_DIR/ascii
+# Generate safe ASCII blocks using marker boundaries
+$BIN_DIR/figlet -f "$FIGLET_FONT" -w 100 "$value" > "$BIN_DIR/ascii_raw"
+$BIN_DIR/busybox sed -i '/^[[:space:]]*$/d' "$BIN_DIR/ascii_raw"
+
+# Linux print_ascii & print_log_ascii (single-quoted printf avoids $, `, \, " expansion)
+{
+  echo "    echo"
+  while IFS= read -r l; do
+    esc_l=${l//\'/\'\\\'\'}
+    echo "    printf ' %s\\n' '$esc_l'"
+  done < "$BIN_DIR/ascii_raw"
+} > "$BIN_DIR/ascii_sh"
+
+{
+  echo "    echo"
+  while IFS= read -r l; do
+    esc_l=${l//\'/\'\\\'\'}
+    echo "    printf ' %s\\n' '$esc_l' | tee -a \"\$log_file\""
+  done < "$BIN_DIR/ascii_raw"
+} > "$BIN_DIR/ascii_sh_log"
+
 for base in "${bases_linux[@]}"; do
-  [ -f "$TARGET_DIR/$base" ] && \
-  $BIN_DIR/busybox sed -i '/print_ascii() {/ { n; N; N; N; N; N; N; d; }' "$TARGET_DIR/$base" && \
-  $BIN_DIR/busybox sed -i "/print_ascii()/r $BIN_DIR/ascii" "$TARGET_DIR/$base"
-done
-rm -f $BIN_DIR/ascii
-$BIN_DIR/figlet -f $FIGLET_FONT -w 100 $value > $BIN_DIR/ascii
-$BIN_DIR/busybox sed -i '/^[[:space:]]*$/d' $BIN_DIR/ascii
-$BIN_DIR/busybox sed -i 's/^/    echo -e " /;s/$/\" | tee -a "$log_file"/' $BIN_DIR/ascii
-$BIN_DIR/busybox sed -i '1s/^/    echo\n/' $BIN_DIR/ascii
-for base in "${bases_linux[@]}"; do
-  [ -f "$TARGET_DIR/$base" ] && \
-  $BIN_DIR/busybox sed -i '/print_log_ascii() {/ { n; N; N; N; N; N; N; d; }' "$TARGET_DIR/$base" && \
-  $BIN_DIR/busybox sed -i "/print_log_ascii()/r $BIN_DIR/ascii" "$TARGET_DIR/$base"
+  [ -f "$TARGET_DIR/$base" ] || continue
+  $BIN_DIR/busybox sed -i '/^# BEGIN_ASCII$/,/^# END_ASCII$/ { /^# BEGIN_ASCII$/!{/^# END_ASCII$/!d} }' "$TARGET_DIR/$base"
+  $BIN_DIR/busybox sed -i "/^# BEGIN_ASCII$/r $BIN_DIR/ascii_sh" "$TARGET_DIR/$base"
+  $BIN_DIR/busybox sed -i '/^# BEGIN_LOG_ASCII$/,/^# END_LOG_ASCII$/ { /^# BEGIN_LOG_ASCII$/!{/^# END_LOG_ASCII$/!d} }' "$TARGET_DIR/$base"
+  $BIN_DIR/busybox sed -i "/^# BEGIN_LOG_ASCII$/r $BIN_DIR/ascii_sh_log" "$TARGET_DIR/$base"
 done
 
-# Generate ASCII and replace in Windows flasher scripts
-rm -f $BIN_DIR/ascii
-$BIN_DIR/figlet -f $FIGLET_FONT -w 100 $value > $BIN_DIR/ascii
-$BIN_DIR/busybox sed -i '/^[[:space:]]*$/d' $BIN_DIR/ascii
-$BIN_DIR/busybox sed -i 's/^/echo /' $BIN_DIR/ascii
-$BIN_DIR/busybox sed -i '1s/^/echo.\n/' $BIN_DIR/ascii
+# Windows :print_ascii & :print_log_ascii (escape cmd.exe metacharacters)
+{
+  echo "echo."
+  while IFS= read -r l; do
+    esc_b="${l//^/^^}"
+    esc_b="${esc_b//%/%%}"
+    esc_b="${esc_b//&/^&}"
+    esc_b="${esc_b//|/^|}"
+    esc_b="${esc_b//</^<}"
+    esc_b="${esc_b//>/^>}"
+    esc_b="${esc_b//)/^)}"
+    echo "echo $esc_b"
+  done < "$BIN_DIR/ascii_raw"
+} > "$BIN_DIR/ascii_bat"
+
+{
+  echo "echo."
+  while IFS= read -r l; do
+    esc_bl="${l//%/%%}"
+    esc_bl="${esc_bl//\"/}"
+    echo "call :log  \" $esc_bl\""
+  done < "$BIN_DIR/ascii_raw"
+} > "$BIN_DIR/ascii_bat_log"
+
 for base in "${bases_windows[@]}"; do
-  [ -f "$TARGET_DIR/$base" ] && \
-  $BIN_DIR/busybox sed -i '/^:print_ascii[[:space:]]*$/ { n; N; N; N; N; N; N; d; }' "$TARGET_DIR/$base" && \
-  $BIN_DIR/busybox sed -i "/^:print_ascii[[:space:]]*$/r $BIN_DIR/ascii" "$TARGET_DIR/$base"
+  [ -f "$TARGET_DIR/$base" ] || continue
+  $BIN_DIR/busybox sed -i '/^REM BEGIN_ASCII/,/^REM END_ASCII/ { /^REM BEGIN_ASCII/!{/^REM END_ASCII/!d} }' "$TARGET_DIR/$base"
+  $BIN_DIR/busybox sed -i "/^REM BEGIN_ASCII/r $BIN_DIR/ascii_bat" "$TARGET_DIR/$base"
+  $BIN_DIR/busybox sed -i '/^REM BEGIN_LOG_ASCII/,/^REM END_LOG_ASCII/ { /^REM BEGIN_LOG_ASCII/!{/^REM END_LOG_ASCII/!d} }' "$TARGET_DIR/$base"
+  $BIN_DIR/busybox sed -i "/^REM BEGIN_LOG_ASCII/r $BIN_DIR/ascii_bat_log" "$TARGET_DIR/$base"
 done
-rm -f $BIN_DIR/ascii
-$BIN_DIR/figlet -f $FIGLET_FONT -w 100 $value > $BIN_DIR/ascii
-$BIN_DIR/busybox sed -i '/^[[:space:]]*$/d' $BIN_DIR/ascii
-$BIN_DIR/busybox sed -i 's/^/call :log  " /;s/$/"/' $BIN_DIR/ascii
-$BIN_DIR/busybox sed -i '1s/^/echo.\n/' $BIN_DIR/ascii
-for base in "${bases_windows[@]}"; do
-  [ -f "$TARGET_DIR/$base" ] && \
-  $BIN_DIR/busybox sed -i '/^:print_log_ascii[[:space:]]*$/ { n; N; N; N; N; N; N; d; }' "$TARGET_DIR/$base" && \
-  $BIN_DIR/busybox sed -i "/^:print_log_ascii[[:space:]]*$/r $BIN_DIR/ascii" "$TARGET_DIR/$base"
-done
+
 
 # Rename auto-insatller scripts file with new rom name
 all_bases=("${bases_linux[@]}" "${bases_windows[@]}")
@@ -1306,6 +1306,7 @@ done
 $BIN_DIR/busybox dos2unix "$CONF_FILE"
 log "[INFO] Cleaning up..."
 $BIN_DIR/busybox rm -f "$tmp_hashes" "$TARGET_DIR/bin/linux/platform-tools-linux.zip" "$TARGET_DIR/bin/windows/platform-tools-windows.zip" "$TARGET_DIR/bin/windows/tee.zip"
+rmdir "$TARGET_DIR/ROOT_APK_INSTALL_THIS_ONLY" 2>/dev/null || true
 rm -rf "$BIN_DIR"
 echo -e "[SUCCESS] Cleanup complete."
 
