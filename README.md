@@ -1,43 +1,44 @@
 # ⚡ Auto-Installer-Forge (`taoyao`)
 
-### Mengubah ROM AOSP `taoyao` (Xiaomi 12 Lite 5G) berbasis `payload.bin` (sideload-only) menjadi paket **Hybrid** yang siap di-flash lewat **Fastboot** maupun **Recovery**.
+### Convert sideload-only AOSP `payload.bin` ROMs for **Xiaomi 12 Lite 5G (`taoyao`)** into **Hybrid** installer packages flashable via **Fastboot** or **Recovery**.
 
-> Fork khusus **`taoyao`** dari [ArKT-7/Auto-Installer-Forge](https://github.com/ArKT-7/Auto-Installer-Forge). Seluruh aset & jalur `nabu` (`fw.zip`, `ramdisk.cpio`, `port/`, `sda19`) telah dihapus agar aman untuk Xiaomi 12 Lite 5G.
+> Dedicated **`taoyao`** fork of [ArKT-7/Auto-Installer-Forge](https://github.com/ArKT-7/Auto-Installer-Forge). All legacy `nabu` assets and code paths (`fw.zip`, `ramdisk.cpio`, `port/`, `sda19`) have been removed for safety.
 
 ---
 
-## ✨ Fitur Utama
+## ✨ Key Features
 
 - **Payload-only (`payload.bin`) → Hybrid (Fastboot + Recovery)**
-  - Mode Fastboot ROM lama diblokir agar tidak mem-flash firmware yang salah.
-- **Layout partisi asli `taoyao`** (sesuai `Evolution-X-Devices/device_xiaomi_taoyao` branch `bka`):
+  - Legacy Fastboot ROM mode is disabled to prevent flashing incompatible firmware.
+- **Native `taoyao` partition layout** (matching `Evolution-X-Devices/device_xiaomi_taoyao`, branch `bka`):
   - `super`: `9126805504` bytes
   - Dynamic partition group: `qti_dynamic_partitions_a` / `qti_dynamic_partitions_b` (`9122611200` bytes, `--virtual-ab`)
-  - Partisi yang di-flash: `boot`, `dtbo`, `vendor_boot`, `vbmeta`, `vbmeta_system`, `super`
+  - Flashed partitions: `boot`, `dtbo`, `vendor_boot`, `vbmeta`, `vbmeta_system`, `super`
   - UFS block path: `/dev/block/platform/soc/1d84000.ufshc/by-name`
-  - Partisi `cust` hanya di-unmount/format saat Clean Flash jika block device tersedia
-- **Opsional integrasi OrangeFox R12.9 ke `vendor_boot.img`**
-  - Menggabungkan `first_stage_ramdisk`, `fstab.*`, `lib/modules`, dan `vendor/lib/modules` milik ROM di atas ramdisk OrangeFox, sambil menjaga `dtb`, `header`, dan batas ukuran `96 MB` (`100663296` bytes).
-  - `boot.img` tetap utuh.
-- **Magisk `magisk_boot.img` otomatis** (tanpa hardcode `PREINITDEVICE="sda19"`).
+  - `cust` is only unmounted/formatted during Clean Flash if the block device exists
+- **Optional OrangeFox R12.9 integration (`vendor_boot.img`)**
+  - Supported on **Linux (`auto_installer.sh`)**, **Windows (`auto_installer.ps1`)**, **Android ARM64 (`auto_installer`)**, and **GitHub Actions**.
+  - Merges the ROM's `first_stage_ramdisk`, `fstab.*`, `lib/modules`, and `vendor/lib/modules` onto the OrangeFox vendor ramdisk while preserving the ROM's `dtb`, `header`, and checking size ≤ `96 MB` (`100663296` bytes).
+  - Leaves `boot.img` untouched.
+- **Automatic Magisk boot patching** (`magisk_boot.img`) with auto-detected `PREINITDEVICE` (no hardcoded `sda19`).
 
 ---
 
-## 🔁 Build via GitHub Actions (Paling Mudah)
+## 🔁 Build via GitHub Actions (Recommended)
 
-1. Buka tab [**Actions**](https://github.com/adrnsyhmstfa/Auto-Installer-Forge/actions) → [**Forge Auto-Installer zip**](https://github.com/adrnsyhmstfa/Auto-Installer-Forge/actions/workflows/forge-auto-installer.yml).
-2. Klik **Run workflow**, lalu isi:
-   - `rom_zip_url`: **direct link** ke file `.zip` ROM berisi `payload.bin` (mis. **Pixeldrain**, **SourceForge**, atau CDN direct download — link halaman HTML / **Gofile** tidak didukung oleh `curl` di CI).
+1. Open [**Actions**](https://github.com/adrnsyhmstfa/Auto-Installer-Forge/actions) → [**Forge Auto-Installer zip**](https://github.com/adrnsyhmstfa/Auto-Installer-Forge/actions/workflows/forge-auto-installer.yml).
+2. Click **Run workflow** and fill in:
+   - `rom_zip_url`: **direct link** to a `payload.bin` ROM `.zip` (e.g., **Pixeldrain**, **SourceForge**, or direct CDN — HTML landing pages and **Gofile** links are blocked for `curl` in CI).
    - `device_code`: `taoyao`
    - `device_name`: `Xiaomi 12 Lite 5G`
    - `rom_name`, `rom_maintainer`, `android_ver`, `security_patch_date`, `rom_version`
-   - `install_twrp`: pilih `Yes` untuk menyatukan **OrangeFox R12.9** ke `vendor_boot.img` (default URL diambil dari `recovery_zip_url`), atau `No` untuk memakai recovery bawaan ROM.
-3. Klik **Run workflow** dan tunggu selesai.
-4. Unduh artifact `<rom>_FASTBOOT_RECOVERY` dari halaman hasil run.
+   - `install_twrp`: choose `Yes` to integrate **OrangeFox R12.9** into `vendor_boot.img` (using `recovery_zip_url`), or `No` to keep the ROM's built-in recovery.
+3. Click **Run workflow** and wait for completion.
+4. Download the `<rom>_FASTBOOT_RECOVERY` artifact from the workflow run.
 
 ---
 
-## 💻 Build Lokal
+## 💻 Local Build
 
 ### 🐧 Linux
 
@@ -45,7 +46,7 @@
 git clone https://github.com/adrnsyhmstfa/Auto-Installer-Forge.git
 cd Auto-Installer-Forge
 chmod +x auto_installer.sh
-bash ./auto_installer.sh /path/ke/ROM.zip
+bash ./auto_installer.sh /path/to/ROM.zip
 ```
 
 ### 🪟 Windows (PowerShell)
@@ -58,38 +59,40 @@ cd Auto-Installer-Forge
 
 ### 🤖 Android Shell (ARM64 / Root)
 
+Make sure the working directory has at least **20 GB** of free space (avoid RAM-backed `/tmp` if it is small on your device):
+
 ```bash
-su -c "cd / && mkdir -p /tmp/Auto-Installer-Forge && cd /tmp/Auto-Installer-Forge && curl -sSL -o auto_installer https://raw.githubusercontent.com/adrnsyhmstfa/Auto-Installer-Forge/main/auto_installer && chmod +x auto_installer && ./auto_installer"
+su -c "mkdir -p /data/local/tmp/Auto-Installer-Forge && cd /data/local/tmp/Auto-Installer-Forge && curl -sSL -o auto_installer https://raw.githubusercontent.com/adrnsyhmstfa/Auto-Installer-Forge/main/auto_installer && chmod +x auto_installer && ./auto_installer"
 ```
 
 ---
 
-## ⚡ Cara Flash Paket Hybrid
+## ⚡ How to Flash the Hybrid Package
 
-### Opsi 1: Fastboot (Dengan PC)
+### Option 1: Fastboot (With PC)
 
-1. Boot `taoyao` ke mode **Fastboot** (`Power + Volume Down`), hubungkan ke PC.
-2. Ekstrak hasil artifact.
-3. Jalankan script sesuai OS:
+1. Boot `taoyao` into **Fastboot** mode (`Power + Volume Down`) and connect to your PC.
+2. Extract the generated artifact.
+3. Run the script for your OS:
    - **Windows:**
-     - `install_<rom>_windows.bat` *(clean flash / hapus data)*
-     - `update_<rom>_windows.bat` *(update / simpan data)*
+     - `install_<rom>_windows.bat` *(clean flash / wipes data)*
+     - `update_<rom>_windows.bat` *(dirty update / keeps data)*
    - **Linux:**
-     - `bash ./install_<rom>_linux.sh` *(clean flash / hapus data)*
-     - `bash ./update_<rom>_linux.sh` *(update / simpan data)*
-4. Ikuti instruksi di layar. Script memverifikasi `product == taoyao` dan bootloader `unlocked == yes`.
+     - `bash ./install_<rom>_linux.sh` *(clean flash / wipes data)*
+     - `bash ./update_<rom>_linux.sh` *(dirty update / keeps data)*
+4. Follow the on-screen prompts. The script verifies `product == taoyao` and `unlocked == yes`.
 
-### Opsi 2: Recovery (Tanpa PC)
+### Option 2: Recovery (Without PC)
 
-1. Salin ZIP hasil paket ke penyimpanan perangkat (atau gunakan `adb sideload`).
-2. Boot ke Recovery (OrangeFox / TWRP).
-3. Flash ZIP → pilih opsi **Dirty / Clean Flash** dan **Root** dengan tombol Volume.
-4. Reboot setelah selesai.
+1. Copy the generated package ZIP to device storage (or use `adb sideload`).
+2. Boot into Recovery (OrangeFox / TWRP).
+3. Flash the ZIP and use the Volume keys to select **Dirty / Clean Flash** and **Root** options.
+4. Reboot when finished.
 
 ---
 
-## 🙏 Kredit
+## 🙏 Credits
 
 - Upstream tool: [ArKT-7/Auto-Installer-Forge](https://github.com/ArKT-7/Auto-Installer-Forge)
-- Device tree referensi `taoyao`: `Evolution-X-Devices/device_xiaomi_taoyao` (`bka`)
-- OrangeFox Recovery `taoyao`: `ammarbahtiarasli`
+- `taoyao` reference device tree: `Evolution-X-Devices/device_xiaomi_taoyao` (`bka`)
+- `taoyao` OrangeFox Recovery: `ammarbahtiarasli`
