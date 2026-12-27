@@ -418,15 +418,150 @@ function Patch-TwrpRecovery {
     }
 
     if ($installTwrp -ne "1") { return }
-    log "[WARNING] Skipping TWRP ramdisk integration: bundled ramdisk.cpio is for nabu, not taoyao." Yellow
-    return
+    $ofoxUrl = if ($env:RECOVERY_ZIP_URL) { $env:RECOVERY_ZIP_URL } else { "https://sourceforge.net/projects/ammarbahtiarasli/files/recovery/OrangeFox/OrangeFox-R12.9_A16-Stable-20261203-taoyao.zip/download" }
+    $ofoxZip = Join-Path $binsDir "orangefox_taoyao.zip"
+    $vbootImg = Join-Path $ImagesDir "vendor_boot.img"
+    $workRoot = Join-Path $TargetFolder "ofox_patch_work"
+    $workVendor = Join-Path $workRoot "vendor"
+    $workFox = Join-Path $workRoot "fox"
+    $workOrig = Join-Path $workRoot "orig_ramdisk"
+    $maxVbootSize = 100663296 # 96 MB (BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE for taoyao)
 
-    $ramdiskPath = Join-Path $binsDir "ramdisk.cpio"
-    log "[INFO] Downloading TWRP Ramdisk..." DarkCyan
-    if (-not (Download-WithFallback -PrimaryUrl "$BaseUrl/files/ramdisk.cpio" -FallbackUrl "$BaseUrl/files/ramdisk.cpio" -DestFile $ramdiskPath -FileKey "ramdisk.cpio") -or -not (Test-Path $ramdiskPath)) {
-        log "[WARNING] Ramdisk download failed, Skipping TWRP integration..." Yellow
+    if (-not (Test-Path $vbootImg)) {
+        log "[WARNING] vendor_boot.img not found, skipping OrangeFox integration..." Yellow
         return
     }
+    if (-not (Test-Path $magiskbootPath)) {
+        log "[WARNING] magiskboot not found, skipping OrangeFox integration..." Yellow
+        return
+    }
+
+    log "[INFO] Downloading OrangeFox Recovery (taoyao)..." DarkCyan
+    try {
+        Invoke-WebRequest -Uri $ofoxUrl -OutFile $ofoxZip -UseBasicParsing
+    } catch {
+        log "[WARNING] Failed to download OrangeFox zip: $($_.Exception.Message). Skipping recovery integration..." Yellow
+        return
+    }
+
+    if (Test-Path $workRoot) { Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue }
+    $null = New-Item -Path $workVendor, $workFox, $workOrig -ItemType Directory -Force
+
+    log "[INFO] Extracting fox_vendor_ramdisk.cpio.gz..." DarkCyan
+    & $sevenZipPath e $ofoxZip "fox_vendor_ramdisk.cpio.gz" "-o$workRoot" -y > $null
+    $foxGz = Join-Path $workRoot "fox_vendor_ramdisk.cpio.gz"
+    $foxCpio = Join-Path $workRoot "fox_ramdisk.cpio"
+    if (-not (Test-Path $foxGz) -or (Get-Item $foxGz).Length -eq 0) {
+        log "[WARNING] fox_vendor_ramdisk.cpio.gz not found in recovery zip, skipping..." Yellow
+        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    log "[INFO] Decompressing OrangeFox vendor ramdisk..." DarkCyan
+    & $magiskbootPath decompress $foxGz $foxCpio *> (Join-Path $workRoot "decompress.log")
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $foxCpio)) {
+        log "[WARNING] Failed to decompress fox_vendor_ramdisk.cpio.gz, skipping..." Yellow
+        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    log "[INFO] Unpacking ROM vendor_boot.img..." DarkCyan
+    Push-Location $workVendor
+    & $magiskbootPath unpack -h $vbootImg *> (Join-Path $workRoot "unpack.log")
+    $vendorRamdisk = Join-Path $workVendor "ramdisk.cpio"
+    $vendorDtb = Join-Path $workVendor "dtb"
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $vendorRamdisk) -or -not (Test-Path $vendorDtb)) {
+        log "[WARNING] Failed to unpack vendor_boot.img (missing ramdisk.cpio or dtb), skipping..." Yellow
+        Pop-Location
+        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    & $magiskbootPath cpio $vendorRamdisk "exists system/bin/recovery" *> $null
+    $hasSysRec = ($LASTEXITCODE -eq 0)
+    & $magiskbootPath cpio $vendorRamdisk "exists sbin/recovery" *> $null
+    $hasSbinRec = ($LASTEXITCODE -eq 0)
+    Pop-Location
+
+    if (-not $hasSysRec -and -not $hasSbinRec) {
+        log "[WARNING] ROM vendor_boot does not contain recovery binary (not A15+ vendor_boot-as-recovery). Leaving vendor_boot untouched." Yellow
+        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    log "[INFO] Merging ROM first_stage_ramdisk, fstab.*, and kernel modules into OrangeFox ramdisk..." DarkCyan
+    $bb = $busyboxPath -replace '\\', '/'
+    $foxCpioUnix = $foxCpio -replace '\\', '/'
+    $vendorRamdiskUnix = $vendorRamdisk -replace '\\', '/'
+
+    Push-Location $workFox
+    & $busyboxPath sh -c "'$bb' cpio -idm < '$foxCpioUnix'" *> (Join-Path $workRoot "fox_cpio.log")
+    $rcFox = $LASTEXITCODE
+    Pop-Location
+    if ($rcFox -ne 0) {
+        log "[WARNING] Failed to extract OrangeFox ramdisk.cpio, keeping original vendor_boot..." Yellow
+        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    Push-Location $workOrig
+    & $busyboxPath sh -c "'$bb' cpio -idm < '$vendorRamdiskUnix'" *> (Join-Path $workRoot "orig_cpio.log")
+    $rcOrig = $LASTEXITCODE
+    Pop-Location
+    if ($rcOrig -ne 0) {
+        log "[WARNING] Failed to extract ROM vendor_boot ramdisk.cpio, keeping original vendor_boot..." Yellow
+        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    foreach ($entry in @("first_stage_ramdisk", "lib/modules", "vendor/lib/modules")) {
+        $src = Join-Path $workOrig $entry
+        $dst = Join-Path $workFox $entry
+        if (Test-Path $src -PathType Container) {
+            $null = New-Item -Path $dst -ItemType Directory -Force
+            Copy-Item -Path (Join-Path $src "*") -Destination $dst -Recurse -Force
+        } elseif (Test-Path $src) {
+            $null = New-Item -Path (Split-Path $dst -Parent) -ItemType Directory -Force
+            Copy-Item -Path $src -Destination $dst -Force
+        }
+    }
+    Get-ChildItem -Path $workOrig -Filter "fstab.*" -Force | ForEach-Object {
+        Copy-Item -Path $_.FullName -Destination $workFox -Force
+    }
+
+    Push-Location $workFox
+    & $busyboxPath sh -c "'$bb' find . -mindepth 1 | '$bb' cpio -o -H newc > '$vendorRamdiskUnix'" 2> (Join-Path $workRoot "repack_cpio.log")
+    $rcRepackCpio = $LASTEXITCODE
+    Pop-Location
+    if ($rcRepackCpio -ne 0) {
+        log "[WARNING] Failed to build merged OrangeFox ramdisk.cpio, keeping original vendor_boot..." Yellow
+        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    $newVboot = Join-Path $workVendor "new-vendor_boot.img"
+    Push-Location $workVendor
+    & $magiskbootPath repack $vbootImg $newVboot *> (Join-Path $workRoot "repack.log")
+    $rcRepack = $LASTEXITCODE
+    Pop-Location
+
+    if ($rcRepack -ne 0 -or -not (Test-Path $newVboot) -or (Get-Item $newVboot).Length -eq 0) {
+        log "[WARNING] Failed to repack vendor_boot.img with OrangeFox, keeping original..." Yellow
+        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    $newSize = (Get-Item $newVboot).Length
+    if ($newSize -gt $maxVbootSize) {
+        log "[ERROR] Repacked vendor_boot.img ($newSize bytes) exceeds taoyao partition size ($maxVbootSize bytes)! Keeping original." Red
+        Remove-Item $workRoot -Recurse -Force -ErrorAction SilentlyContinue
+        return
+    }
+
+    Move-Item -Path $newVboot -Destination $vbootImg -Force
+    log "[SUCCESS] OrangeFox R12.9 integrated into vendor_boot.img ($newSize / $maxVbootSize bytes). boot.img untouched." Green
+    Remove-Item $workRoot, $ofoxZip -Recurse -Force -ErrorAction SilentlyContinue
+}
 
     log "[INFO] Starting TWRP Ramdisk Integration..." DarkCyan
     $bootImg = Join-Path $ImagesDir "boot.img"
