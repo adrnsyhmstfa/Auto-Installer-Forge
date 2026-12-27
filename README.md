@@ -95,4 +95,4 @@ su -c "mkdir -p /data/local/tmp/Auto-Installer-Forge && cd /data/local/tmp/Auto-
 
 - Upstream tool: [ArKT-7/Auto-Installer-Forge](https://github.com/ArKT-7/Auto-Installer-Forge)
 - `taoyao` reference device tree: `Evolution-X-Devices/device_xiaomi_taoyao` (`bka`)
-- `taoyao` OrangeFox Recovery: `ammarbahtiarasli`
+- `taoyao` OrangeFox Recovery: `@flzrn`
