@@ -54,7 +54,7 @@ if not exist "bin" (
 if not exist "bin\windows" (
     mkdir "bin\windows"
 )
-set "download_platform_tools_url=https://raw.githubusercontent.com/arkt-7/Auto-Installer-Forge/main/files/platform-tools-latest-windows.zip"
+set "download_platform_tools_url=https://raw.githubusercontent.com/adrnsyhmstfa/Auto-Installer-Forge/main/files/platform-tools-latest-windows.zip"
 set "platform_tools_zip=bin\windows\platform-tools.zip"
 set "extract_folder=bin\windows"
 set "download_tee_url=https://github.com/dEajL3kA/tee-win32/releases/download/1.3.3/tee-win32.2023-11-27.zip"
@@ -200,13 +200,13 @@ if "!no_link!"=="true" (
     pause > nul
     exit /b 1
 )
-if "!device!" neq "nabu" (
+if "!device!" neq "taoyao" (
     echo.
-    call :log "%RED%Is it nabu?%RESET%"
-    call :log "%RED%Is it really our beloved Xiaomi Pad 5?%RESET%"
-    call :log "%YELLOW%Device is not recognized as 'nabu - Xiaomi Pad 5'%RESET%"
+    call :log "%RED%Is it taoyao?%RESET%"
+    call :log "%RED%Is it really Xiaomi 12 Lite 5G?%RESET%"
+    call :log "%YELLOW%Device is not recognized as 'taoyao - Xiaomi 12 Lite 5G'%RESET%"
     call :log "%YELLOW%Device details:!device_output!%RESET%"
-    call :log "%RED%You need to connect Xiaomi Pad 5 (nabu)%RESET%"
+    call :log "%RED%You need to connect Xiaomi 12 Lite 5G (taoyao)%RESET%"
     echo.
     echo Press any key to exit...
     pause > nul

@@ -57,7 +57,7 @@ FlashPartition() {
     $fastboot flash "${partition}_b" "images/${image}" 2>&1 | tee -a "$log_file"
     echo
 }
-platform_tools_url="https://raw.githubusercontent.com/arkt-7/Auto-Installer-Forge/main/files/platform-tools-latest-linux.zip"
+platform_tools_url="https://raw.githubusercontent.com/adrnsyhmstfa/Auto-Installer-Forge/main/files/platform-tools-latest-linux.zip"
 platform_tools_zip="bin/platform-tools.zip"
 extract_folder="bin/linux/"
 check_flag="bin/download.flag"
@@ -119,7 +119,7 @@ fi
 if [ ! -d "bin" ]; then
     mkdir -p "bin"
 fi
-if [ ! -d "$base_dir/bin/linux" ]; then
+if [ ! -d "bin/linux" ]; then
     mkdir -p "bin/linux"
 fi
 clear
@@ -194,13 +194,13 @@ if [[ "$device_pulse" == *"no link"* ]]; then
     read -n 1 -s -r -p "Press any key to exit..."
     exit 1
 fi
-if [ "$device" != "nabu" ]; then
+if [ "$device" != "taoyao" ]; then
     echo
-    echo -e "${RED}Is it nabu?${RESET}" | tee -a "$log_file"
-    echo -e "${RED}Is it really our beloved Xiaomi Pad 5?${RESET}" | tee -a "$log_file"
-    echo -e "${YELLOW}Device is not recognized as 'nabu - Xiaomi Pad 5'${RESET}" | tee -a "$log_file"
+    echo -e "${RED}Is it taoyao?${RESET}" | tee -a "$log_file"
+    echo -e "${RED}Is it really Xiaomi 12 Lite 5G?${RESET}" | tee -a "$log_file"
+    echo -e "${YELLOW}Device is not recognized as 'taoyao - Xiaomi 12 Lite 5G'${RESET}" | tee -a "$log_file"
     echo -e "${YELLOW}Device details: $device_pulse${RESET}" | tee -a "$log_file"
-    echo -e "${RED}You need to connect Xiaomi Pad 5 (nabu)${RESET}" | tee -a "$log_file"
+    echo -e "${RED}You need to connect Xiaomi 12 Lite 5G (taoyao)${RESET}" | tee -a "$log_file"
     echo
     read -n 1 -s -r -p "Press any key to exit..."
     exit 1
