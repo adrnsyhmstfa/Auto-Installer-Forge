@@ -166,6 +166,9 @@ jobs:
                   run_id = run_match.group(1)
               else:
                   run_id = run_url.rstrip('/').split('/')[-1]
+              if not re.fullmatch(r'\d+', run_id):
+                  print(f"[!] Error: Could not parse a numeric Run ID from: {run_url}", flush=True)
+                  sys.exit(1)
               
               repo_match = re.search(r'github\.com/([^/]+/[^/]+)/actions', run_url)
               target_repo = repo_match.group(1) if repo_match else current_repo_context
@@ -188,8 +191,13 @@ jobs:
               failed_uploads = []
 
               for art in artifacts:
+                  if art.get('expired'):
+                      print(f"\n[!] Skipping expired artifact: {art['name']}", flush=True)
+                      failed_uploads.append(f"{art['name']} (expired)")
+                      continue
                   print(f"\n    Processing: {art['name']}", flush=True)
-                  zip_name = f"{art['name']}.zip"
+                  safe_art_name = re.sub(r'[^A-Za-z0-9._-]+', '_', os.path.basename(art['name'])).strip('._') or 'artifact'
+                  zip_name = f"{safe_art_name}.zip"
                   zip_path = os.path.join(temp_dir, zip_name)
                   
                   download_artifact(art['archive_download_url'], zip_path, gh_token)

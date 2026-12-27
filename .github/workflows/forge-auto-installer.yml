@@ -122,7 +122,7 @@ jobs:
 
           if grep -Fq "Export complete" PeekXtract_log.txt && [ -f peekxtract_files_dump.txt ]; then
               echo "PeekXtract successfully inspected the ZIP."
-              if grep -q "payload\.bin" peekxtract_files_dump.txt; then
+              if grep -Eq '(^|[[:space:]/])payload\.bin([[:space:]]|$)' peekxtract_files_dump.txt; then
                   echo "Info: Pre-check PASSED, payload.bin OTA ROM detected."
                   exit 0
               else
@@ -149,9 +149,21 @@ jobs:
           safe_name="$(printf '%s' "$raw_name" | tr -cd '[:alnum:]._-')"
           if [ -z "$safe_name" ] || ! printf '%s\n' "$safe_name" | grep -qiE '\.zip$'; then
               safe_name="rom.zip"
+          else
+              safe_name="${safe_name%.[Zz][Ii][Pp]}.zip"
           fi
           echo "Downloading to input/$safe_name ..."
-          curl -fSL --retry 3 --retry-delay 5 -o "$safe_name" "$URL"
+          curl -fSL -D ../download_headers.txt --retry 3 --retry-delay 5 -o "$safe_name" "$URL"
+          if [ "$safe_name" = "rom.zip" ] && [ -f ../download_headers.txt ]; then
+              cd_raw="$(grep -i '^content-disposition:' ../download_headers.txt | tail -n 1 | sed -nE 's/.*filename="?([^";\r\n]+)"?.*/\1/p')"
+              cd_safe="$(printf '%s' "$(basename -- "${cd_raw:-}")" | tr -cd '[:alnum:]._-')"
+              if [ -n "$cd_safe" ] && printf '%s\n' "$cd_safe" | grep -qiE '\.zip$'; then
+                  cd_safe="${cd_safe%.[Zz][Ii][Pp]}.zip"
+                  mv -f "$safe_name" "$cd_safe"
+                  safe_name="$cd_safe"
+              fi
+          fi
+          rm -f ../download_headers.txt
           if [ ! -s "$safe_name" ]; then
               echo "Error: Download failed or produced an empty file."
               exit 1
