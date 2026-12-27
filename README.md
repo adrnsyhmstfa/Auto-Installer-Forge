@@ -37,8 +37,10 @@
    - `rom_name`, `rom_maintainer`, `android_ver`, `security_patch_date`, `rom_version`
    - `install_orangefox`: choose `Yes` to integrate **OrangeFox R12.9** into `vendor_boot.img` (using `recovery_zip_url`), or `No` to keep the ROM's built-in recovery.
    - `root_type`: keep `No Root` for pure hybrid output (or choose a KSU/SukiSU manager APK if the ROM kernel already includes it).
+   - `format_default`: choose default recovery flash mode (`Dirty Flash` or `Clean Flash`).
+   - `verify_super`: choose `Yes` to extract and SHA-256 verify `super.img` (slower), or `No` (default).
 3. Click **Run workflow** and wait for completion.
-4. Download the `<rom>_FASTBOOT_RECOVERY` artifact from the workflow run.
+4. Download the `Auto-Installer_<rom>_FASTBOOT_RECOVERY` artifact from the workflow run.
 
 ---
 
@@ -61,9 +63,9 @@ cd Auto-Installer-Forge
 .\auto_installer.ps1
 ```
 
-### 🤖 Android Shell (ARM64 / Root)
+### 🤖 Android Shell (ARM64 / Termux)
 
-Make sure the working directory has at least **15–20 GB** of free space (avoid RAM-backed `/tmp` if it is small on your device):
+Requires **Bash** (e.g., Termux). Make sure the working directory has at least **15–20 GB** of free space (avoid RAM-backed `/tmp` if it is small on your device):
 
 ```bash
 su -c "mkdir -p /data/local/tmp/Auto-Installer-Forge && cd /data/local/tmp/Auto-Installer-Forge && curl -fSL -o auto_installer https://raw.githubusercontent.com/adrnsyhmstfa/Auto-Installer-Forge/main/auto_installer && chmod +x auto_installer && ./auto_installer"
