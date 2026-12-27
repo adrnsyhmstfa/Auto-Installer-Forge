@@ -1451,7 +1451,8 @@ if (-not [string]::IsNullOrEmpty($ConfigPath) -and (Test-Path $ConfigPath)) {
 
 Extract-MagiskTools -ApkPath $magiskApk | Out-Null
 Patch-TwrpRecovery -ConfArg $ConfigPath -TargetFolder $targetFolderPath -ImagesDir $imagesFolderPath
-Patch-MagiskBoot -ApkPath $magiskApk -ImagesDir $imagesFolderPath | Out-Null
+Remove-Item -Path $magiskApk -Force -ErrorAction SilentlyContinue
+log "[INFO] Pure hybrid mode: skipping Magisk boot patching and Magisk APK bundling." DarkCyan
 
 Update-HashPairs -ConfFile $confFile -ImagesDir $imagesFolderPath
 

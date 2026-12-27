@@ -1077,9 +1077,10 @@ else
     echo -e "\nUsing default $CONF_FILE"
 fi
 
-extract_magisk_tools "Magisk_v30.7.apk" || { log "[ERROR] Failed to extract Magisk tools!"; exit 1; }
+extract_magisk_tools "Magisk_v30.7.apk" || { log "[ERROR] Failed to extract magiskboot tool!"; exit 1; }
 patch_twrp_recovery "$2"
-patch_magisk_boot "Magisk_v30.7.apk" || { log "[ERROR] Magisk boot patching failed! Exiting so package is not incomplete."; exit 1; }
+rm -f "$TARGET_DIR/ROOT_APK_INSTALL_THIS_ONLY/Magisk_v30.7.apk"
+log "[INFO] Pure hybrid mode: skipping Magisk boot patching and Magisk APK bundling."
 
 IMAGES_DIR="$TARGET_DIR/images"
 
