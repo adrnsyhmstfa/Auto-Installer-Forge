@@ -53,7 +53,6 @@ case "$selection" in
 esac
 print_line
 aio_progress 0.30 0 # set progress to 30% instantly
-print_centered "Confirm ROM installation:"
 flash_parts="vendor_boot:2 vbmeta:2 vbmeta_system:2 super:1"
 flash_boot_menu
 flash_image "vendor_boot" "vendor_boot" 0.04 3
@@ -98,8 +97,10 @@ if [ "$format" -eq 1 ]; then
       for i in userdata metadata; do
         [ -e "${BLOCK_BASE}/$i" ] && umount -lf "${BLOCK_BASE}/$i" 2>/dev/null
       done
-      "$UPD_TEMP_FOLDER/make_f2fs" -f -g android -O encrypt,quota,project_quota,extra_attr,sb_checksum,verity "${BLOCK_BASE}/userdata" || abort "Failed to format userdata!"
-      "$UPD_TEMP_FOLDER/mke2fs" -t ext4 -F "${BLOCK_BASE}/metadata" || abort "Failed to format metadata!"
+      MAKE_F2FS="$(command -v make_f2fs || echo "$UPD_TEMP_FOLDER/make_f2fs")"
+      MKE2FS="$(command -v mke2fs || echo "$UPD_TEMP_FOLDER/mke2fs")"
+      "$MAKE_F2FS" -f -g android -O encrypt,quota,project_quota,extra_attr,sb_checksum,verity,casefold -C utf8 "${BLOCK_BASE}/userdata" || abort "Failed to format userdata!"
+      "$MKE2FS" -t ext4 -F "${BLOCK_BASE}/metadata" || abort "Failed to format metadata!"
       ;;
     1)
       print_centered "Data formatting canceled."

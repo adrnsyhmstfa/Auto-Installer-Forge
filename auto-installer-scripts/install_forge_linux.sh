@@ -176,8 +176,8 @@ get_input() {
       echo "c"
       return 0
     else
-      echo -e "${RED}Invalid choice.${RESET} ${YELLOW}Please enter 'Y' to download or 'C' to cancel.${RESET}"
-      echo
+      echo -e "${RED}Invalid choice.${RESET} ${YELLOW}Please enter 'Y' to download or 'C' to cancel.${RESET}" >&2
+      echo >&2
     fi
   done
 }
@@ -331,7 +331,8 @@ run_fastboot erase userdata
 echo
 echo -e "${YELLOW}Erasing frp (optional)${RESET}" | tee -a "$log_file"
 run_fastboot_optional erase frp
-echorun_fastboot reboot
+echo
+run_fastboot reboot
 echo
 echo
 print_log_ascii

@@ -179,8 +179,7 @@ set "device_output="
 for /f "delims=" %%A in ('""%fastboot%" getvar product 2>&1"') do (
     set "line=%%A"
     set "device_output=!device_output! !line!"
-    echo !line! | findstr /i /c:"no link" >nul
-    if !errorlevel! equ 0 set "no_link=true"
+    if /i "!line:no link=!" neq "!line!" set "no_link=true"
     for /f "tokens=1,2" %%C in ("!line!") do (
         if /i "%%C"=="product:" set "device=%%D"
     )
@@ -292,7 +291,7 @@ echo.
 CALL :print_ascii
 CALL :print_note
 echo.
-call :log "%YELLOW%Flashing super%RESET%"
+call :log "%YELLOW%Flashing super (this may take a few minutes)...%RESET%"
 call :RunFastboot flash super "images\super.img" || exit /b 1
 echo.
 call :log "%YELLOW%Erasing metadata%RESET%"
@@ -303,7 +302,8 @@ call :RunFastboot erase userdata || exit /b 1
 echo.
 call :log "%YELLOW%Erasing frp (optional)%RESET%"
 call :RunFastbootOptional erase frp
-echo.call :RunFastboot reboot || exit /b 1
+echo.
+call :RunFastboot reboot || exit /b 1
 goto finished
 :finished
 echo.
@@ -364,7 +364,7 @@ if exist "%tmp_out%" (
 )
 if !fb_rc! neq 0 (
     echo.
-    call :log "%RED%ERROR^^! fastboot failed (exit !fb_rc!): fastboot %*%RESET%"
+    call :log "%RED%ERROR: fastboot failed (exit !fb_rc!): fastboot %*%RESET%"
     call :log "%YELLOW%Installation aborted before rebooting to protect your device.%RESET%"
     echo.
     echo Press any key to exit...
@@ -410,10 +410,10 @@ exit /b 1
 :log
 set "orig=%~1"
 set "line=%~1"
-set "line=!line: [91m=!"
-set "line=!line: [92m=!"
-set "line=!line: [93m=!"
-set "line=!line: [0m=!"
+set "line=!line:%ESC%[91m=!"
+set "line=!line:%ESC%[92m=!"
+set "line=!line:%ESC%[93m=!"
+set "line=!line:%ESC%[0m=!"
 echo(!orig!
-echo(!line!>> "%log_file%"
+>> "%log_file%" echo(!line!
 goto :eof

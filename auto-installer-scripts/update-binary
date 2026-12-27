@@ -139,7 +139,7 @@ package_extract_file() {
     return 1
   fi
   command -v unzip >/dev/null || { ui_print " Error: unzip not found"; return 1; }
-  if ! unzip -l "$UPD_ZIP" "$1" | grep -q "$1"; then
+  if ! unzip -l "$UPD_ZIP" "$1" | grep -F "$1" >/dev/null; then
     ui_print " Error: File '$1' not found in package"
     return 1
   fi
@@ -464,7 +464,7 @@ change_slot() {
 check_file() {
     local file_path="$1"
 
-    if ! 7z l -slt "$UPD_ZIP" "$file_path" 2>/dev/null | tr -d '\r' | grep -Fqx "Path = $file_path"; then
+    if ! 7z l -slt "$UPD_ZIP" "$file_path" 2>/dev/null | tr -d '\r' | tr '\\' '/' | grep -Fx "Path = $file_path" >/dev/null; then
         abort "File '$file_path' not found in package! Download may be corrupted."
     fi
 }
@@ -473,7 +473,7 @@ check_file_and_hash() {
     local file_path="$1"
     local expected_hash="$2"
 
-    if ! 7z l -slt "$UPD_ZIP" "$file_path" 2>/dev/null | tr -d '\r' | grep -Fqx "Path = $file_path"; then
+    if ! 7z l -slt "$UPD_ZIP" "$file_path" 2>/dev/null | tr -d '\r' | tr '\\' '/' | grep -Fx "Path = $file_path" >/dev/null; then
         abort "File '$file_path' not found in package! Download may be corrupted."
     fi
     local actual_hash
@@ -500,8 +500,10 @@ flash_boot_menu() {
     label="${root_options_filename[0]}"
     boot_img="${root_options_filename[1]}"
     dtbo_img="${root_options_filename[2]}"
+    print_centered "Starting ROM installation..."
     ui_print "    Boot mode: $label"
   else
+    print_centered "Confirm ROM installation:"
     menu_options=()
     i=0
     while [ $i -lt ${#root_options_filename[@]} ]; do
@@ -542,6 +544,7 @@ package_extract_file "META-INF/autoinstaller.conf" "$CONFIG_FILE" || {
     ui_print " Make sure you have a file (autoinstaller.conf)" 
     ui_print " it must be in \"META-INF\" folder with all configuration" 
     ui_print " "
+    rm -rf "$UPD_TEMP_FOLDER"
     exit 1
 }
 chmod 0644 "$UPD_TEMP_FOLDER/autoinstaller.conf"
@@ -561,7 +564,7 @@ for tool in bootctl busybox 7zzs dmsetup make_f2fs mke2fs; do
     }
     chmod 0755 "$UPD_TEMP_FOLDER/$tool"
 done
-if unzip -l "$UPD_ZIP" "META-INF/com/arkt/imgflash" 2>/dev/null | grep -q "META-INF/com/arkt/imgflash"; then
+if unzip -l "$UPD_ZIP" "META-INF/com/arkt/imgflash" 2>/dev/null | grep -F "META-INF/com/arkt/imgflash" >/dev/null; then
     package_extract_file "META-INF/com/arkt/imgflash" "$UPD_TEMP_FOLDER/imgflash" &&         chmod 0755 "$UPD_TEMP_FOLDER/imgflash"
 fi
 

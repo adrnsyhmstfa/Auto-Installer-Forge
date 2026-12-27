@@ -176,8 +176,8 @@ get_input() {
       echo "c"
       return 0
     else
-      echo -e "${RED}Invalid choice.${RESET} ${YELLOW}Please enter 'Y' to download or 'C' to cancel.${RESET}"
-      echo
+      echo -e "${RED}Invalid choice.${RESET} ${YELLOW}Please enter 'Y' to download or 'C' to cancel.${RESET}" >&2
+      echo >&2
     fi
   done
 }
