@@ -13,7 +13,7 @@ GREEN="${ESC}[92m"
 RESET="${ESC}[0m"
 
 ROM_MAINTAINER="idk"
-required_files=("boot.img" "dtbo.img" "magisk_boot.img" "super.img" "userdata.img" "vbmeta.img" "vbmeta_system.img" "vendor_boot.img")
+required_files=("boot.img" "dtbo.img" "super.img" "userdata.img" "vbmeta.img" "vbmeta_system.img" "vendor_boot.img")
 root="Root with (KSU-N - Kernel SU NEXT)"
 
 print_ascii() {
@@ -242,12 +242,11 @@ while true; do
     echo -e "${YELLOW}Choose installation method:${RESET}" | tee -a "$log_file"
     echo
     echo -e "${YELLOW}1.${RESET} $root"
-    echo -e "${YELLOW}2.${RESET} Root with (Magisk v30.7)"
-    echo -e "${YELLOW}3.${RESET} Cancel Flashing ROM"
+    echo -e "${YELLOW}2.${RESET} Cancel Flashing ROM"
     echo
-    read -p "Enter option (1, 2 or 3): " install_choice
+    read -p "Enter option (1 or 2): " install_choice
     install_choice=$(echo -e "$install_choice" | xargs)
-    if [[ ! "$install_choice" =~ ^[1-3]$ ]]; then
+    if [[ ! "$install_choice" =~ ^[1-2]$ ]]; then
         echo -e "${RED}Invalid option, ${YELLOW}Please try again.${RESET}" | tee -a "$log_file"
         continue
     fi
@@ -265,18 +264,6 @@ while true; do
             break
             ;;
         2)
-            clear    
-            print_ascii
-            print_note
-            echo
-            echo -e "${YELLOW}Starting installation with Magisk v30.7...${RESET}" | tee -a "$log_file"
-            $fastboot set_active a  2>&1 | tee -a "$log_file"
-			echo
-            FlashPartition boot magisk_boot.img
-            FlashPartition dtbo dtbo.img
-            break
-            ;;
-        3)
            exit
     esac
 done

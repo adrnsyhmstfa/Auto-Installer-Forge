@@ -15,7 +15,7 @@ set GREEN=%ESC%[92m
 set RESET=%ESC%[0m
 
 set ROM_MAINTAINER=idk
-set required_files=boot.img dtbo.img magisk_boot.img super.img userdata.img vbmeta.img vbmeta_system.img vendor_boot.img
+set required_files=boot.img dtbo.img super.img userdata.img vbmeta.img vbmeta_system.img vendor_boot.img
 set root=Root with (KSU-N - Kernel SU NEXT)
 
 CALL :print_ascii
@@ -252,14 +252,12 @@ echo.
 call :log "%YELLOW%Choose installation method:%RESET%"
 echo.
 echo %YELLOW%1.%RESET% %root%
-echo %YELLOW%2.%RESET% Root with (Magisk v30.7)
-echo %YELLOW%3.%RESET% Cancel Flashing ROM 
+echo %YELLOW%2.%RESET% Cancel Flashing ROM 
 echo.
-set /p install_choice=Enter option (1, 2 or 3): 
+set /p install_choice=Enter option (1 or 2): 
 
 if "%install_choice%"=="1" goto install_default
-if "%install_choice%"=="2" goto install_magisk
-if "%install_choice%"=="3" exit
+if "%install_choice%"=="2" exit
 call :log "%RED%Invalid option, %YELLOW%Please try again.%RESET%"
 echo.
 goto choose_method
@@ -273,18 +271,6 @@ call :log "%YELLOW%Starting installation %root%...%RESET%"
 %fastboot% set_active a 2>&1 | %tee% -a "%log_file%"
 echo.
 CALL :FlashPartition boot boot.img
-CALL :FlashPartition dtbo dtbo.img
-goto common_flash
-:install_magisk
-cls
-cls
-CALL :print_ascii
-CALL :print_note
-echo.
-call :log "%YELLOW%Starting installation with Magisk v30.7...%RESET%"
-%fastboot% set_active a 2>&1 | %tee% -a "%log_file%"
-echo.
-CALL :FlashPartition boot magisk_boot.img
 CALL :FlashPartition dtbo dtbo.img
 goto common_flash
 :common_flash
