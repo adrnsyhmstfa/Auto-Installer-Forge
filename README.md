@@ -20,7 +20,8 @@
   - Supported on **Linux (`auto_installer.sh`)**, **Windows (`auto_installer.ps1`)**, **Android ARM64 (`auto_installer`)**, and **GitHub Actions**.
   - Merges the ROM's `first_stage_ramdisk`, `fstab.*`, `lib/modules`, and `vendor/lib/modules` onto the OrangeFox vendor ramdisk while preserving the ROM's `dtb`, `header`, and checking size ≤ `96 MB` (`100663296` bytes).
   - Leaves `boot.img` untouched.
-- **Automatic Magisk boot patching** (`magisk_boot.img`) with auto-detected `PREINITDEVICE` (no hardcoded `sda19`).
+- **Pure hybrid output (no Magisk bundled)**
+  - `boot.img` stays untouched and no `magisk_boot.img` or Magisk APK is added to the output package (`magiskboot` is only extracted temporarily during build if OrangeFox `vendor_boot` merging is enabled).
 
 ---
 
