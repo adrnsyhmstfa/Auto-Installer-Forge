@@ -5,7 +5,7 @@
 # Made For Processing ROMs containing payload.bin, converts them into a ready-to-flash super.img, and generates a fully automated installation package for Fastboot or Recovery, which can later be flashed using my custom flasher scripts.
 
 # Define URLs and target paths for binaries
-BASE_URL="https://raw.githubusercontent.com/arkt-7/Auto-Installer-Forge/main"
+BASE_URL="https://raw.githubusercontent.com/adrnsyhmstfa/Auto-Installer-Forge/main"
 URL_BUSYBOX="$BASE_URL/bin/linux_amd64/busybox"
 URL_PAYLOAD_DUMPER="$BASE_URL/bin/linux_amd64/otaripper"
 URL_LPMAKE="$BASE_URL/bin/linux_amd64/lpmake"
@@ -217,6 +217,121 @@ patch_twrp_recovery() {
     fi
 
     [ "$INSTALL_TWRP" -ne 1 ] && return 0
+
+    local OFOX_URL="${RECOVERY_ZIP_URL:-https://sourceforge.net/projects/ammarbahtiarasli/files/recovery/OrangeFox/OrangeFox-R12.9_A16-Stable-20261203-taoyao.zip/download}"
+    local OFOX_ZIP="$BIN_DIR/orangefox_taoyao.zip"
+    local WORK_ROOT="$TARGET_DIR/ofox_patch_work"
+    local WORK_VENDOR="$WORK_ROOT/vendor"
+    local WORK_FOX="$WORK_ROOT/fox"
+    local WORK_ORIG="$WORK_ROOT/orig_ramdisk"
+    local VENDOR_BOOT_IMG="$TARGET_DIR/images/vendor_boot.img"
+    local MAX_VBOOT_SIZE=100663296 # 96 MB (BOARD_VENDOR_BOOTIMAGE_PARTITION_SIZE for taoyao)
+
+    if [ ! -f "$VENDOR_BOOT_IMG" ]; then
+        log "[WARNING] vendor_boot.img not found, skipping OrangeFox integration..."
+        return 0
+    fi
+
+    if [ -z "$MAGISKBOOT" ] || [ ! -f "$MAGISKBOOT" ]; then
+        MAGISKBOOT="$MAGISK_DIR/assets/magiskboot"
+    fi
+    if [ ! -x "$MAGISKBOOT" ]; then
+        log "[WARNING] magiskboot not executable, skipping OrangeFox integration..."
+        return 0
+    fi
+
+    log "[INFO] Downloading OrangeFox Recovery (taoyao)..."
+    if ! curl -L --retry 3 --retry-delay 3 -o "$OFOX_ZIP" "$OFOX_URL"; then
+        log "[WARNING] Failed to download OrangeFox zip, skipping recovery integration..."
+        return 0
+    fi
+
+    $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+    $BIN_DIR/busybox mkdir -p "$WORK_VENDOR" "$WORK_FOX" "$WORK_ORIG"
+
+    log "[INFO] Extracting fox_vendor_ramdisk.cpio.gz..."
+    if ! $BIN_DIR/7zzs e "$OFOX_ZIP" "fox_vendor_ramdisk.cpio.gz" -o"$WORK_ROOT" -y > /dev/null 2>&1 || [ ! -s "$WORK_ROOT/fox_vendor_ramdisk.cpio.gz" ]; then
+        log "[WARNING] fox_vendor_ramdisk.cpio.gz not found in recovery zip, skipping..."
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+        return 0
+    fi
+
+    log "[INFO] Decompressing OrangeFox vendor ramdisk..."
+    if ! "$MAGISKBOOT" decompress "$WORK_ROOT/fox_vendor_ramdisk.cpio.gz" "$WORK_ROOT/fox_ramdisk.cpio" > "$WORK_ROOT/decompress.log" 2>&1; then
+        log "[WARNING] Failed to decompress fox_vendor_ramdisk.cpio.gz, skipping..."
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+        return 0
+    fi
+
+    log "[INFO] Unpacking ROM vendor_boot.img..."
+    if ! cd "$WORK_VENDOR"; then log "[ERROR] Work dir error, skipping..."; return 0; fi
+    if ! "$MAGISKBOOT" unpack -h "$VENDOR_BOOT_IMG" > "$WORK_ROOT/unpack.log" 2>&1 || [ ! -f "ramdisk.cpio" ] || [ ! -f "dtb" ]; then
+        log "[WARNING] Failed to unpack vendor_boot.img (missing ramdisk.cpio or dtb), skipping..."
+        cd "$ORIGINAL_DIR"
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+        return 0
+    fi
+
+    # Verify ROM uses vendor_boot-as-recovery (Android 15/16/17+)
+    if ! "$MAGISKBOOT" cpio "ramdisk.cpio" "exists system/bin/recovery" 2>/dev/null && \
+       ! "$MAGISKBOOT" cpio "ramdisk.cpio" "exists sbin/recovery" 2>/dev/null; then
+        log "[WARNING] ROM vendor_boot does not contain recovery binary (not A15+ vendor_boot-as-recovery). Leaving vendor_boot untouched."
+        cd "$ORIGINAL_DIR"
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+        return 0
+    fi
+
+    log "[INFO] Merging ROM first_stage_ramdisk, fstab.*, and kernel modules into OrangeFox ramdisk..."
+    local CPIO_BIN
+    if command -v cpio >/dev/null 2>&1; then
+        CPIO_BIN="cpio"
+    else
+        CPIO_BIN="$BIN_DIR/busybox cpio"
+    fi
+
+    cd "$WORK_FOX" || { cd "$ORIGINAL_DIR"; $BIN_DIR/busybox rm -rf "$WORK_ROOT"; return 0; }
+    $CPIO_BIN -idm < "$WORK_ROOT/fox_ramdisk.cpio" > /dev/null 2>&1 || true
+
+    cd "$WORK_ORIG" || { cd "$ORIGINAL_DIR"; $BIN_DIR/busybox rm -rf "$WORK_ROOT"; return 0; }
+    $CPIO_BIN -idm < "$WORK_VENDOR/ramdisk.cpio" > /dev/null 2>&1 || true
+
+    for entry in first_stage_ramdisk lib/modules vendor/lib/modules; do
+        if [ -e "$WORK_ORIG/$entry" ]; then
+            $BIN_DIR/busybox mkdir -p "$WORK_FOX/$(dirname "$entry")"
+            $BIN_DIR/busybox cp -af "$WORK_ORIG/$entry" "$WORK_FOX/$entry"
+        fi
+    done
+    for fstab in "$WORK_ORIG"/fstab.*; do
+        if [ -e "$fstab" ]; then
+            $BIN_DIR/busybox cp -af "$fstab" "$WORK_FOX/"
+        fi
+    done
+
+    cd "$WORK_FOX" || { cd "$ORIGINAL_DIR"; $BIN_DIR/busybox rm -rf "$WORK_ROOT"; return 0; }
+    find . -mindepth 1 | $CPIO_BIN -o -H newc > "$WORK_VENDOR/ramdisk.cpio" 2>/dev/null
+
+    cd "$WORK_VENDOR" || { cd "$ORIGINAL_DIR"; $BIN_DIR/busybox rm -rf "$WORK_ROOT"; return 0; }
+    if ! "$MAGISKBOOT" repack "$VENDOR_BOOT_IMG" "$WORK_VENDOR/new-vendor_boot.img" > "$WORK_ROOT/repack.log" 2>&1 || [ ! -s "$WORK_VENDOR/new-vendor_boot.img" ]; then
+        log "[WARNING] Failed to repack vendor_boot.img with OrangeFox, keeping original..."
+        cd "$ORIGINAL_DIR"
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+        return 0
+    fi
+
+    local NEW_SIZE
+    NEW_SIZE=$(wc -c < "$WORK_VENDOR/new-vendor_boot.img")
+    if [ "$NEW_SIZE" -gt "$MAX_VBOOT_SIZE" ]; then
+        log "[ERROR] Repacked vendor_boot.img ($NEW_SIZE bytes) exceeds taoyao partition size ($MAX_VBOOT_SIZE bytes)! Keeping original."
+        cd "$ORIGINAL_DIR"
+        $BIN_DIR/busybox rm -rf "$WORK_ROOT"
+        return 0
+    fi
+
+    $BIN_DIR/busybox mv -f "$WORK_VENDOR/new-vendor_boot.img" "$VENDOR_BOOT_IMG"
+    log "[SUCCESS] OrangeFox R12.9 integrated into vendor_boot.img ($NEW_SIZE / $MAX_VBOOT_SIZE bytes). boot.img untouched."
+    cd "$ORIGINAL_DIR"
+    $BIN_DIR/busybox rm -rf "$WORK_ROOT" "$OFOX_ZIP"
+    return 0
     TWRP_RAMDISK_PATH="$BIN_DIR/ramdisk.cpio"
     
     log "[INFO] Downloading TWRP Ramdisk..."
@@ -398,11 +513,8 @@ patch_magisk_boot() {
     $BIN_DIR/busybox sed -i 's|echo -e "ui_print \$1\\nui_print" >> /proc/self/fd/\$OUTFD|echo -e "\$1"|' "$MAGISK_DIR/assets/util_functions.sh"
     $BIN_DIR/busybox sed -i '1 s|^.*$|#!/bin/bash|' "$MAGISK_DIR/assets/boot_patch.sh"
     $BIN_DIR/busybox sed -i 's/ui_print/echo -e/g' "$MAGISK_DIR/assets/boot_patch.sh"
-    # Modify boot_patch.sh to hardcode "sda19" for NABU
-    if ! $BIN_DIR/busybox sed -i 's/\$BOOTMODE && \[ -z "\$PREINITDEVICE" \] && PREINITDEVICE=\$(\.\/magisk --preinit-device)/PREINITDEVICE="sda19"/' "$MAGISK_DIR/assets/boot_patch.sh"; then
-        log "[ERROR] Failed to modify boot_patch.sh"
-        return 1
-    fi
+    # Keep Magisk's own preinit-device detection (do not hardcode nabu's "sda19" for taoyao)
+    log "[INFO] Leaving PREINITDEVICE auto-detection enabled for taoyao."
 
     "$MAGISK_DIR/assets/boot_patch.sh" "$TARGET_DIR/images/boot.img"
 
@@ -558,7 +670,7 @@ get_rom_zip_path() {
 }
 
 
-echo -e "\nAutomating ROM conversion for easy Fastboot/Recovery flashing for Xiaomi Pad 5 (more devices planned)\n"
+echo -e "\nAutomating ROM conversion for easy Fastboot/Recovery flashing for Xiaomi 12 Lite 5G (taoyao)\n"
 echo -e "This script is Written and Made By °⊥⋊ɹ∀°, Telegram - '@ArKT_7', Github - 'ArKT-7'\n"
 
 REQUIRED_SPACE_KB=20000000
@@ -853,8 +965,8 @@ echo -e "Total size (with buffer): $TOTAL_SIZE"
 log "[INFO] Creating super.img..."
 echo " "
 partition_args=()
-group_a="super_group_a"
-group_b="super_group_b"
+group_a="qti_dynamic_partitions_a"
+group_b="qti_dynamic_partitions_b"
 
 add_partition() {
     local part_name=$1
@@ -878,8 +990,8 @@ $BIN_DIR/lpmake \
     --metadata-slots 3 \
     --device super:9126805504 \
     --super-name super \
-    --group ${group_a}:9126805504 \
-    --group ${group_b}:9126805504 \
+    --group ${group_a}:9122611200 \
+    --group ${group_b}:9122611200 \
     "${partition_args[@]}" \
     --virtual-ab \
     --output "$TARGET_DIR/super.img"
@@ -996,24 +1108,9 @@ download_with_fallback \
     "mke2fs"
 
 if [ "$IS_FASTBOOT_ROM" -eq 1 ]; then
-    SCRIPT_BASE_URL="$BASE_URL/auto-installer-scripts/port"
-    PREFIX="port-"
-    log "[INFO] Fastboot ROM detected. Downloading specialized scripts from 'port' folder..."
-    log "[INFO] Downloading Firmware (fw.zip)..."
-    download_with_fallback \
-        "$BASE_URL/files/fw.zip" \
-        "$BASE_URL/files/fw.zip" \
-        "$TARGET_DIR/fw.zip" \
-        "fw.zip"
-    
-    log "[INFO] Extracting fw.zip to images folder..."
-    if $BIN_DIR/7zzs e "$TARGET_DIR/fw.zip" -o"$TARGET_DIR/images/" -y > /dev/null; then
-        log "[SUCCESS] Firmware extracted."
-        $BIN_DIR/busybox rm "$TARGET_DIR/fw.zip"
-    else
-        log "[ERROR] Failed to extract fw.zip! Check if the file is valid."
-        exit 1
-    fi
+    log "[ERROR] Fastboot ROM mode is DISABLED for taoyao because bundled files/fw.zip contains nabu bootloader firmware!"
+    log "[ERROR] Use a payload.bin Recovery/OTA ROM ZIP instead."
+    exit 1
 else
     SCRIPT_BASE_URL="$BASE_URL/auto-installer-scripts"
     PREFIX=""

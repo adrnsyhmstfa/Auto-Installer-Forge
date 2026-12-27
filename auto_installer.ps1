@@ -15,7 +15,7 @@ try {
 } catch {}
 
 # Set up directories
-$BaseUrl = "https://raw.githubusercontent.com/arkt-7/Auto-Installer-Forge/main"
+$BaseUrl = "https://raw.githubusercontent.com/adrnsyhmstfa/Auto-Installer-Forge/main"
 $OriginalDir = (Get-Location).Path
 $ScriptRoot = $PSScriptRoot
 if ([string]::IsNullOrEmpty($ScriptRoot)) { $ScriptRoot = $OriginalDir }
@@ -418,6 +418,8 @@ function Patch-TwrpRecovery {
     }
 
     if ($installTwrp -ne "1") { return }
+    log "[WARNING] Skipping TWRP ramdisk integration: bundled ramdisk.cpio is for nabu, not taoyao." Yellow
+    return
 
     $ramdiskPath = Join-Path $binsDir "ramdisk.cpio"
     log "[INFO] Downloading TWRP Ramdisk..." DarkCyan
@@ -600,11 +602,10 @@ function Patch-MagiskBoot {
     if ($bpRaw -notmatch '\$BOOTMODE && \[ -z "\$PREINITDEVICE" \]') {
         log "[ERROR] Failed to modify boot_patch.sh" Red
     }
-    # modify boot_patch.sh to hardcode "sda19" for NABU
+    # Keep Magisk's own preinit-device detection (do not hardcode nabu's "sda19" for taoyao)
     $bpTxt = $bpRaw `
         -replace 'ui_print', 'echo -e' `
-        -replace '\./magiskboot\b', './magiskboot.exe' `
-        -replace '\$BOOTMODE && \[ -z "\$PREINITDEVICE" \] && PREINITDEVICE=\$\(\./magisk --preinit-device\)', 'PREINITDEVICE="sda19"'
+        -replace '\./magiskboot\b', './magiskboot.exe'
     Write-Utf8NoBom -Path $bootPatchSh -Content ($bpTxt -replace "`r`n", "`n")
 
     $bootImgUnix = (Join-Path $ImagesDir "boot.img") -replace '\\', '/'
@@ -803,7 +804,7 @@ function Rename-InstallerScripts {
     if ($confText -match '(?m)^ROM_NAME="([^"]*)"') { $romName = $matches[1] }
     $romVersion = "v4.0"
     if ($confText -match '(?m)^ROM_VERSION="([^"]*)"') { $romVersion = $matches[1] }
-    $deviceCode = "nabu"
+    $deviceCode = "taoyao"
     if ($confText -match '(?m)^DEVICE_CODE="([^"]*)"') { $deviceCode = $matches[1] }
     $sanitized = ($romName -replace ' ', '_') -replace '[^a-zA-Z0-9_-]', ''
 
@@ -917,7 +918,7 @@ function Rename-InstallerScripts {
     }
 }
 
-print "`nAutomating ROM conversion for easy Fastboot/Recovery flashing for Xiaomi Pad 5 (more devices planned)`n"
+print "`nAutomating ROM conversion for easy Fastboot/Recovery flashing for Xiaomi 12 Lite 5G (taoyao)`n"
 print "This script is Written and Made By ArKT, Telegram - '@ArKT_7', Github - 'ArKT-7'`n"
 
 $minRequiredBytes = 15 * 1GB
@@ -1169,8 +1170,8 @@ $lpArgs = @(
     "--metadata-slots", "3",
     "--device", "super:9126805504",
     "--super-name", "super",
-    "--group", "super_group_a:9126805504",
-    "--group", "super_group_b:9126805504"
+    "--group", "qti_dynamic_partitions_a:9122611200",
+    "--group", "qti_dynamic_partitions_b:9122611200"
 )
 $orderedParts = @("mi_ext", "odm", "product", "system", "system_ext", "vendor")
 foreach ($op in $orderedParts) {
@@ -1178,8 +1179,8 @@ foreach ($op in $orderedParts) {
     if (Test-Path $imgFile) {
         $sz = (Get-Item $imgFile).Length
         $lpArgs += @(
-            "--partition", "${op}_a:readonly:${sz}:super_group_a", "--image", "${op}_a=$imgFile",
-            "--partition", "${op}_b:readonly:0:super_group_b"
+            "--partition", "${op}_a:readonly:${sz}:qti_dynamic_partitions_a", "--image", "${op}_a=$imgFile",
+            "--partition", "${op}_b:readonly:0:qti_dynamic_partitions_b"
         )
     }
 }
@@ -1262,21 +1263,9 @@ foreach ($binName in @("7zzs", "bootctl", "imgflash", "busybox", "dmsetup", "mak
 }
 
 if ($isFastbootRom -eq 1) {
-    $scriptBaseUrl = "$BaseUrl/auto-installer-scripts/port"
-    $prefix = "port-"
-    log "[INFO] Fastboot ROM detected. Downloading specialized scripts from 'port' folder..." DarkCyan
-    log "[INFO] Downloading Firmware (fw.zip)..." DarkCyan
-    $fwZip = Join-Path $targetFolderPath "fw.zip"
-    Download-WithFallback "$BaseUrl/files/fw.zip" "$BaseUrl/files/fw.zip" $fwZip "fw.zip" | Out-Null
-    log "[INFO] Extracting fw.zip to images folder..." DarkCyan
-    & $sevenZipPath e $fwZip "-o$imagesFolderPath" -y > $null
-    if ($LASTEXITCODE -eq 0) {
-        log "[SUCCESS] Firmware extracted." Green
-        Remove-Item $fwZip -Force
-    } else {
-        log "[ERROR] Failed to extract fw.zip! Check if the file is valid." Red
-        exit 1
-    }
+    log "[ERROR] Fastboot ROM mode is DISABLED for taoyao because bundled files/fw.zip contains nabu bootloader firmware!" Red
+    log "[ERROR] Use a payload.bin Recovery/OTA ROM ZIP instead." Red
+    exit 1
 } else {
     $scriptBaseUrl = "$BaseUrl/auto-installer-scripts"
     $prefix = ""
