@@ -7,26 +7,29 @@ on:
         required: true
         type: string
       pixeldrain_api_key:
-        description: 'Pixeldrain API Key (Create account on pixeldrain to get one from API section)'
-        required: true
+        description: 'Optional fallback Pixeldrain API Key (prefer repo secret PIXELDRAIN_API_KEY)'
+        required: false
         type: string
+
+permissions:
+  actions: read
 
 jobs:
   migrate:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout Code
-        uses: actions/checkout@v6
-
       - name: Set up Python 3.12
         uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
       - name: Install Dependencies
+        env:
+          SECRET_KEY_INPUT: ${{ github.event.inputs.pixeldrain_api_key }}
         run: |
-          SECRET_KEY=$(jq -r '.inputs.pixeldrain_api_key' "$GITHUB_EVENT_PATH")
-          echo "::add-mask::$SECRET_KEY"
+          if [ -n "$SECRET_KEY_INPUT" ]; then
+            echo "::add-mask::$SECRET_KEY_INPUT"
+          fi
           pip install requests
 
       - name: Run Migration
@@ -34,11 +37,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_RUN_URL: ${{ inputs.run_url }}
-          PIXELDRAIN_KEY: ${{ inputs.pixeldrain_api_key }}
+          PIXELDRAIN_KEY: ${{ secrets.PIXELDRAIN_API_KEY || inputs.pixeldrain_api_key }}
           REPO_CONTEXT: ${{ github.repository }}
           PYTHONUTF8: 1
         run: |
           import os, time, subprocess, json, shutil, requests, sys, io, re
+          from urllib.parse import quote
           from requests.auth import HTTPBasicAuth
           from requests.adapters import HTTPAdapter
           from urllib3.util.retry import Retry
@@ -99,7 +103,7 @@ jobs:
               retries = Retry(total=5, backoff_factor=1, status_forcelist=[500, 502, 503, 504])
               session.mount('https://', HTTPAdapter(max_retries=retries))
 
-              with session.get(artifact_url, headers=headers, stream=True) as r:
+              with session.get(artifact_url, headers=headers, stream=True, timeout=(30, 600)) as r:
                   r.raise_for_status()
                   total_size = int(r.headers.get('content-length', 0))
                   start_time = time.time()
@@ -116,7 +120,7 @@ jobs:
 
           def upload_to_pixeldrain(file_path, api_key):
               file_name = os.path.basename(file_path)
-              url = f"https://pixeldrain.com/api/file/{file_name}"
+              url = f"https://pixeldrain.com/api/file/{quote(file_name, safe='')}"
               auth = HTTPBasicAuth('', api_key)
 
               print(f"[*] Uploading to Pixeldrain (Authenticated)...", flush=True)
@@ -130,7 +134,7 @@ jobs:
                   for attempt in range(1, max_retries + 1):
                       try:
                           wrapped_file.seek(0)
-                          response = session.put(url, data=wrapped_file, auth=auth)
+                          response = session.put(url, data=wrapped_file, auth=auth, timeout=(30, 600))
                           response.raise_for_status()
                           data = response.json()
                           
@@ -181,6 +185,7 @@ jobs:
               temp_dir = f"temp_{run_id}"
               os.makedirs(temp_dir, exist_ok=True)
               final_links = []
+              failed_uploads = []
 
               for art in artifacts:
                   print(f"\n    Processing: {art['name']}", flush=True)
@@ -194,6 +199,7 @@ jobs:
                       final_links.append({'name': zip_name, 'link': link})
                       print(f"\n[*] Success: {link}", flush=True)
                   else:
+                      failed_uploads.append(zip_name)
                       print(f"\n[X] Failed to upload: {zip_name}", flush=True)
 
               print("\n" + "="*60, flush=True)
@@ -206,6 +212,10 @@ jobs:
 
               if os.path.exists(temp_dir):
                   shutil.rmtree(temp_dir)
+
+              if failed_uploads:
+                  print(f"[!] Upload failed for: {', '.join(failed_uploads)}", flush=True)
+                  sys.exit(1)
 
           except subprocess.CalledProcessError as e:
               print(f"[!] GitHub API Error: {e}", flush=True)

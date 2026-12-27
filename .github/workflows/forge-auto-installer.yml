@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       rom_zip_url:
-        description: 'Direct link to Recovery ROM zip file'
+        description: 'Direct link to AOSP payload.bin Recovery ROM zip file'
         required: true
       device_code:
         description: 'Device codename (e.g. "taoyao")'
@@ -40,21 +40,21 @@ on:
         required: true
         default: '01 Dec 2026'
       rom_version:
-        description: 'build identifier/ROM version'
+        description: 'Build identifier / ROM version'
         required: true
         default: 'EvolutionX-17.0-20261227-taoyao-12.6-Official'
       root_type:
-        description: 'Select root method present in ROM'
+        description: 'Select root manager APK to bundle (use No Root for pure hybrid)'
         required: true
         default: 'No Root'
         type: choice
         options:
+          - No Root
           - KernelSu Next v3.3.0
           - KernelSu Next v1.1.1
           - KernelSu v1.0.5-80-legacy
           - KernelSu v1.0.1
           - Sukisu-Ultra
-          - No Root
       format_default:
         description: 'Select the default behavior when flashing via recovery.'
         required: true
@@ -71,7 +71,7 @@ on:
         options:
           - 'Yes'
           - 'No'
-      install_twrp:
+      install_orangefox:
         description: 'Integrate OrangeFox R12.9 (taoyao) into vendor_boot.img?'
         required: true
         default: 'No'
@@ -80,7 +80,7 @@ on:
           - 'Yes'
           - 'No'
       recovery_zip_url:
-        description: 'OrangeFox taoyao zip URL (used only when install_twrp is Yes)'
+        description: 'OrangeFox taoyao zip URL (used only when install_orangefox is Yes)'
         required: false
         default: 'https://sourceforge.net/projects/ammarbahtiarasli/files/recovery/OrangeFox/OrangeFox-R12.9_A16-Stable-20261203-taoyao.zip/download'
 
@@ -92,177 +92,210 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
-      - name: Fix pixeldrain URL
+      - name: Normalize download URL
+        env:
+          INPUT_URL: ${{ github.event.inputs.rom_zip_url }}
         run: |
-          url="${{ github.event.inputs.rom_zip_url }}"
-          if echo "$url" | grep -qiE "pixeldrain\.[a-zA-Z]+"; then
-            host=$(echo "$url" | sed -E 's|https?://([^/]+)/.*|\1|')
-            fid=$(echo "$url" | sed -E 's|.*/([a-zA-Z0-9]+)(\?.*)?$|\1|')
-            url="https://$host/api/file/$fid?download"
+          url="${INPUT_URL}"
+          url="${url%/}"
+          if printf '%s\n' "$url" | grep -qiE '^https?://pixeldrain\.[a-zA-Z]+/(u|api/file)/[a-zA-Z0-9]+(\?.*)?$'; then
+            host=$(printf '%s\n' "$url" | sed -E 's|^(https?://[^/]+)/.*|\1|')
+            fid=$(printf '%s\n' "$url" | sed -E 's|.*/(u|api/file)/([a-zA-Z0-9]+)(\?.*)?$|\2|')
+            url="$host/api/file/$fid?download"
           fi
-          echo "FINAL_URL=$url" >> $GITHUB_ENV
+          printf 'FINAL_URL=%s\n' "$url" >> "$GITHUB_ENV"
 
       - name: Pre-check ROM zip content with PeekXtract
         id: PeekXtract_check
+        env:
+          URL: ${{ env.FINAL_URL }}
         run: |
           echo "Downloading PeekXtract..."
-          curl -L -o PeekXtract https://github.com/ArKT-7/PeekXtract/releases/download/v2.0.4/PeekXtract
+          curl -fSL --retry 3 --retry-delay 5 -o PeekXtract https://github.com/ArKT-7/PeekXtract/releases/download/v2.0.4/PeekXtract
           chmod +x PeekXtract
-          URL="$FINAL_URL"
           echo "Scanning Remote ZIP: $URL"
 
           set +e
           ./PeekXtract "$URL" --e-txt 2>&1 | tee PeekXtract_log.txt
           set -e
           echo "Analyzing PeekXtract results..."
-          
-          if grep -Fq "Export complete" PeekXtract_log.txt; then
+
+          if grep -Fq "Export complete" PeekXtract_log.txt && [ -f peekxtract_files_dump.txt ]; then
               echo "PeekXtract successfully inspected the ZIP."
-              if grep -qE "payload\.bin|super\.(img|zst|img\.zst)" peekxtract_files_dump.txt; then
-                  echo "Info: Pre-check PASSED, Valid ROM structure detected."
+              if grep -q "payload\.bin" peekxtract_files_dump.txt; then
+                  echo "Info: Pre-check PASSED, payload.bin OTA ROM detected."
                   exit 0
               else
-                  echo "Error: Pre-check FAILED, ZIP is readable but valid ROM files (payload.bin or super) are MISSING. Aborting."
+                  echo "Error: Pre-check FAILED, ZIP is readable but payload.bin is MISSING (only AOSP payload.bin OTA ZIPs are supported for taoyao)."
                   exit 1
               fi
           else
-              echo "Warning: PeekXtract could not verify the file (Network/Format issue), Proceeding without pre-check."
+              echo "Warning: PeekXtract could not verify the file (Network/Format issue), proceeding without pre-check."
               exit 0
           fi
 
-      - name: Download ROM zip with original filename
+      - name: Download ROM zip with sanitized filename
         id: download
+        env:
+          URL: ${{ env.FINAL_URL }}
         run: |
-          URL="$FINAL_URL"
           mkdir -p input
           cd input
-          echo "Downloading..."
-          curl -L -O -J "$URL"
-          filename=$(ls -A | head -n1)
-          if [ -z "$filename" ]; then
-            echo "Error: Download failed, No .zip file found."
-            exit 1
+          # Derive safe filename from URL (strip query string and trailing /download for SourceForge/CDN URLs)
+          clean_url="${URL%%\?*}"
+          clean_url="${clean_url%/}"
+          clean_url="${clean_url%/download}"
+          raw_name="$(basename "$clean_url")"
+          safe_name="$(printf '%s' "$raw_name" | tr -cd '[:alnum:]._-')"
+          if [ -z "$safe_name" ] || ! printf '%s\n' "$safe_name" | grep -qiE '\.zip$'; then
+              safe_name="rom.zip"
           fi
-          echo "Downloaded file: input/$filename"
-          if [[ "$filename" =~ \.[zZ][iI][pP]$ ]]; then
-              echo "File has a valid .zip extension, Keeping original name"
-          else
-              echo "File is missing .zip extension (likely named 'download'), Renaming..."
-              mv "$filename" "rom.zip"
-              filename="rom.zip"
+          echo "Downloading to input/$safe_name ..."
+          curl -fSL --retry 3 --retry-delay 5 -o "$safe_name" "$URL"
+          if [ ! -s "$safe_name" ]; then
+              echo "Error: Download failed or produced an empty file."
+              exit 1
           fi
-          if ! unzip -lqq "$filename" > /dev/null; then
-             echo "Error: File is not a valid zip archive! (Likely an HTML landing page or corrupted download)"
-             exit 1
+          if ! unzip -lqq "$safe_name" > /dev/null; then
+              echo "Error: File is not a valid zip archive! (Likely an HTML landing page such as Gofile or a corrupted download)"
+              exit 1
           fi
-          
           echo "Info: Download verified successfully."
-          echo "filename=$filename" >> $GITHUB_OUTPUT
+          printf 'filename=%s\n' "$safe_name" >> "$GITHUB_OUTPUT"
 
-      - name: Map input strings to numbers for updating variables in conf
+      - name: Map input strings to numbers for config
+        env:
+          INPUT_ROOT_TYPE: ${{ github.event.inputs.root_type }}
+          INPUT_FORMAT_DEFAULT: ${{ github.event.inputs.format_default }}
+          INPUT_VERIFY_SUPER: ${{ github.event.inputs.verify_super }}
+          INPUT_INSTALL_ORANGEFOX: ${{ github.event.inputs.install_orangefox }}
         run: |
-          case "${{ github.event.inputs.root_type }}" in
+          case "$INPUT_ROOT_TYPE" in
             "KernelSu Next v3.3.0") ROOT_TYPE=0; ROOT_LABEL="Kernel Su Next v3.3.0" ;;
             "KernelSu Next v1.1.1") ROOT_TYPE=1; ROOT_LABEL="Kernel Su Next v1.1.1" ;;
             "KernelSu v1.0.5-80-legacy") ROOT_TYPE=2; ROOT_LABEL="Kernel Su v1.0.5-80-legacy" ;;
             "KernelSu v1.0.1") ROOT_TYPE=3; ROOT_LABEL="Kernel Su v1.0.1" ;;
             "Sukisu-Ultra") ROOT_TYPE=4; ROOT_LABEL="Sukisu-Ultra" ;;
             "No Root") ROOT_TYPE=5; ROOT_LABEL="No Root" ;;
-            *) ROOT_TYPE=0; ROOT_LABEL="Kernel Su Next v3.3.0" ;;
+            *) ROOT_TYPE=5; ROOT_LABEL="No Root" ;;
           esac
-          echo "ROOT_TYPE=$ROOT_TYPE" >> $GITHUB_ENV
+          echo "ROOT_TYPE=$ROOT_TYPE" >> "$GITHUB_ENV"
 
-          case "${{ github.event.inputs.format_default }}" in
+          case "$INPUT_FORMAT_DEFAULT" in
             "Dirty Flash (Update only - keeps user data)") FORMAT_MODE=0; FORMAT_LABEL="Dirty Flash (Update only - keeps user data)" ;;
             "Clean Flash (Factory reset - wipes all data)") FORMAT_MODE=1; FORMAT_LABEL="Clean Flash (Factory reset - wipes all data)" ;;
             *) FORMAT_MODE=0; FORMAT_LABEL="Update" ;;
           esac
-          echo "FORMAT_MODE=$FORMAT_MODE" >> $GITHUB_ENV
+          echo "FORMAT_MODE=$FORMAT_MODE" >> "$GITHUB_ENV"
 
-          if [ "${{ github.event.inputs.verify_super }}" == "Yes" ]; then
+          if [ "$INPUT_VERIFY_SUPER" = "Yes" ]; then
             VERIFY_SUPER=1
             VERIFY_LABEL="Yes"
           else
             VERIFY_SUPER=0
             VERIFY_LABEL="No (Faster)"
           fi
-          echo "VERIFY_SUPER=$VERIFY_SUPER" >> $GITHUB_ENV
+          echo "VERIFY_SUPER=$VERIFY_SUPER" >> "$GITHUB_ENV"
 
-          if [ "${{ github.event.inputs.install_twrp }}" == "Yes" ]; then
-            INSTALL_TWRP=1
-            TWRP_LABEL="Yes (Kernel Must Support It)"
+          if [ "$INPUT_INSTALL_ORANGEFOX" = "Yes" ]; then
+            INSTALL_ORANGEFOX=1
+            OFOX_LABEL="Yes (OrangeFox R12.9 taoyao)"
           else
-            INSTALL_TWRP=0
-            TWRP_LABEL="No"
+            INSTALL_ORANGEFOX=0
+            OFOX_LABEL="No"
           fi
-          echo "INSTALL_TWRP=$INSTALL_TWRP" >> $GITHUB_ENV
+          echo "INSTALL_ORANGEFOX=$INSTALL_ORANGEFOX" >> "$GITHUB_ENV"
 
-          echo "Root method selected: $ROOT_LABEL"
+          echo "Root manager APK selected: $ROOT_LABEL"
           echo "Format type selected: $FORMAT_LABEL"
           echo "Verify Super.img selected: $VERIFY_LABEL"
-          echo "Install TWRP selected: $TWRP_LABEL"
+          echo "Install OrangeFox selected: $OFOX_LABEL"
 
       - name: Generate autoinstaller.conf
+        env:
+          IN_DEVICE_CODE: ${{ github.event.inputs.device_code }}
+          IN_ROM_NAME: ${{ github.event.inputs.rom_name }}
+          IN_ROM_MAINTAINER: ${{ github.event.inputs.rom_maintainer }}
+          IN_ANDROID_VER: ${{ github.event.inputs.android_ver }}
+          IN_DEVICE_NAME: ${{ github.event.inputs.device_name }}
+          IN_SECURITY_PATCH: ${{ github.event.inputs.security_patch_date }}
+          IN_ROM_VERSION: ${{ github.event.inputs.rom_version }}
+          IN_ROOT_TYPE: ${{ env.ROOT_TYPE }}
+          IN_FORMAT_MODE: ${{ env.FORMAT_MODE }}
+          IN_VERIFY_SUPER: ${{ env.VERIFY_SUPER }}
+          IN_INSTALL_ORANGEFOX: ${{ env.INSTALL_ORANGEFOX }}
         run: |
-          cat <<EOF > input/autoinstaller.conf
+          sanitize() {
+            printf '%s' "$1" | tr -d '\r\n"`$\\'
+          }
+          DEVICE_CODE="$(sanitize "$IN_DEVICE_CODE")"
+          ROM_NAME="$(sanitize "$IN_ROM_NAME")"
+          ROM_MAINTAINER="$(sanitize "$IN_ROM_MAINTAINER")"
+          ANDROID_VER="$(sanitize "$IN_ANDROID_VER")"
+          DEVICE_NAME="$(sanitize "$IN_DEVICE_NAME")"
+          SECURITY_PATCH="$(sanitize "$IN_SECURITY_PATCH")"
+          ROM_VERSION="$(sanitize "$IN_ROM_VERSION")"
+          BUILD_DATE="$(date -u +"%d %b %Y")"
+
+          cat > input/autoinstaller.conf <<EOF
           #!/sbin/sh
           #
           # Copyright (C) 2025-26 https://github.com/ArKT-7/Auto-Installer-Forge
           #
           # Made for flashing Android ROMs in recovery easily
           #
-          
-          # ================================ Configurations ================================         
-          DEVICE_CODE="${{ github.event.inputs.device_code }}" # Device codename (must match your target device, e.g. "taoyao" for Xiaomi 12 Lite 5G)
-          ROM_NAME="${{ github.event.inputs.rom_name }}" # The name of the ROM you're flashing
-          ROM_MAINTAINER="${{ github.event.inputs.rom_maintainer }}" # Name or handle of the ROM maintainer
-          ANDROID_VER="${{ github.event.inputs.android_ver }}" # Android version
-          DEVICE_NAME="${{ github.event.inputs.device_name }}" # Full device name
-          BUILD_DATE="07 Nov 2025" # Build date of the ROM
-          SECURITY_PATCH="${{ github.event.inputs.security_patch_date }}" # Security patch level of the ROM
-          ROM_VERSION="${{ github.event.inputs.rom_version }}" # ROM version/build identifier
-          
+
+          # ================================ Configurations ================================
+          DEVICE_CODE="${DEVICE_CODE}" # Device codename (must match your target device, e.g. "taoyao" for Xiaomi 12 Lite 5G)
+          ROM_NAME="${ROM_NAME}" # The name of the ROM you're flashing
+          ROM_MAINTAINER="${ROM_MAINTAINER}" # Name or handle of the ROM maintainer
+          ANDROID_VER="${ANDROID_VER}" # Android version
+          DEVICE_NAME="${DEVICE_NAME}" # Full device name
+          BUILD_DATE="${BUILD_DATE}" # Build date of the ROM
+          SECURITY_PATCH="${SECURITY_PATCH}" # Security patch level of the ROM
+          ROM_VERSION="${ROM_VERSION}" # ROM version/build identifier
+
           # ASCII art to show first during flashing
           ASCII_ART_LINES=(
           " _     _ _      ___ "
-          "(_) __| | | __ |__ \\"
+          "(_) __| | | __ |__ \\\\"
           "| |/ _  | |/ /   / /"
           "| | (_| |   <   |_| "
-          "|_|\\__,_|_|\\_\\  (_) "
+          "|_|\\\\__,_|_|\\\\_\\\\  (_) "
           )
-          
+
           # List of files and their SHA-1 hashes for verification after extraction
-          # Format: "path/to/file.img" inside the auto-installer folder and "expected_sha1"
           HASH_PAIRS=(
             "images/idk.img" "yexidklolyexidklolyexidklolyexidklolyexx"
           )
-          
-          # Options for rooting, presented to the user, first option will be default
-          # Format: "Display Name" "corresponding_boot_image_filename (without .img)"
-          ROOT_TYPE=${{ env.ROOT_TYPE }}
+
+          # Options for rooting/boot selection
+          ROOT_TYPE=${IN_ROOT_TYPE}
           root_options_filename=(
             "Root with idk" "boot" "dtbo"
           )
-          
-          FORMAT_DEFAULT=${{ env.FORMAT_MODE }}  # set 1 if want format default selected 
-          VERIFY_SUPER=${{ env.VERIFY_SUPER }}
-          INSTALL_TWRP=${{ env.INSTALL_TWRP }}
+
+          FORMAT_DEFAULT=${IN_FORMAT_MODE}  # set 1 if want format default selected
+          VERIFY_SUPER=${IN_VERIFY_SUPER}
+          INSTALL_ORANGEFOX=${IN_INSTALL_ORANGEFOX}
+          INSTALL_TWRP=${IN_INSTALL_ORANGEFOX}
           SELECTION_TIMEOUT=15  # Seconds to wait before auto-selecting default menu option
-          CHAR_WIDTH=54  		  # Max characters per printed line (used for text centering and wrapping)
+          CHAR_WIDTH=54         # Max characters per printed line (used for text centering and wrapping)
           BANNER_EXIT=" ------------------------Error!------------------------ "  # Banner shown on critical exit or error
-          
+
           # ============================== Configurations End ==============================
           EOF
           echo "Created input/autoinstaller.conf"
 
       - name: Run Auto-Installer Forge script
         env:
+          ROM_FILENAME: ${{ steps.download.outputs.filename }}
           RECOVERY_ZIP_URL: ${{ github.event.inputs.recovery_zip_url }}
         run: |
           cat input/autoinstaller.conf
           chmod +x ./auto_installer.sh
-          echo "Using zip file: input/${{ steps.download.outputs.filename }}"
-          bash ./auto_installer.sh "input/${{ steps.download.outputs.filename }}" "input/autoinstaller.conf"
+          echo "Using zip file: input/$ROM_FILENAME"
+          bash ./auto_installer.sh "input/$ROM_FILENAME" "input/autoinstaller.conf"
 
       - name: Find output subfolder
         id: find_folder
@@ -273,9 +306,9 @@ jobs:
 
              FOLDER_NAME=$(basename "$FULL_PATH")
              PARENT_DIR=$(dirname "$FULL_PATH")
-             
-             echo "subfolder=$FOLDER_NAME" >> $GITHUB_OUTPUT
-             echo "output_base=$PARENT_DIR" >> $GITHUB_OUTPUT
+
+             printf 'subfolder=%s\n' "$FOLDER_NAME" >> "$GITHUB_OUTPUT"
+             printf 'output_base=%s\n' "$PARENT_DIR" >> "$GITHUB_OUTPUT"
           else
              echo "Error: Could not find output path file. Script might have failed."
              exit 1
@@ -285,4 +318,4 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.find_folder.outputs.subfolder }}
-          path: ${{ steps.find_folder.outputs.output_base }}/${{ steps.find_folder.outputs.subfolder }}/**
+          path: ${{ steps.find_folder.outputs.output_base }}/${{ steps.find_folder.outputs.subfolder }}
