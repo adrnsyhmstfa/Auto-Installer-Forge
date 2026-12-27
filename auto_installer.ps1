@@ -32,7 +32,6 @@ if ($IsRepoCheckout) {
     $binsDir = Join-Path $autoinstallerDir "bin"
     $outDir = Join-Path $autoinstallerDir "out"
 }
-$magiskDir = Join-Path $binsDir "magisk_patch"
 $busyboxPath = Join-Path $binsDir "busybox.exe"
 $otaripperPath = Join-Path $binsDir "otaripper.exe"
 $sevenZipPath = Join-Path $binsDir "7zzs.exe"
@@ -110,7 +109,7 @@ function Write-Utf8LinesNoBom {
     [System.IO.File]::WriteAllText($Path, $txt, $script:Utf8NoBom)
 }
 
-foreach ($dir in @($autoinstallerDir, $binsDir, $magiskDir)) {
+foreach ($dir in @($autoinstallerDir, $binsDir)) {
     if (-not (Test-Path $dir -PathType Container)) {
         print "`n`nCreating directory: $dir" DarkCyan
         try {
@@ -362,8 +361,9 @@ function Patch-TwrpRecovery {
     )
     $installTwrp = ""
     if (-not [string]::IsNullOrEmpty($ConfArg) -and (Test-Path $ConfArg)) {
-        $m = Select-String -Path $ConfArg -Pattern '^(INSTALL_ORANGEFOX|INSTALL_TWRP)=([01])' | Select-Object -Last 1
-        if ($m) { $installTwrp = $m.Matches[0].Groups[2].Value }
+        $m = Select-String -Path $ConfArg -Pattern '^INSTALL_ORANGEFOX=([01])' | Select-Object -Last 1
+        if (-not $m) { $m = Select-String -Path $ConfArg -Pattern '^INSTALL_TWRP=([01])' | Select-Object -Last 1 }
+        if ($m) { $installTwrp = $m.Matches[0].Groups[1].Value }
     }
 
     if ([string]::IsNullOrEmpty($installTwrp)) {
@@ -480,22 +480,24 @@ function Patch-TwrpRecovery {
         if ($parts.Count -lt 6) { continue }
         $perm = $parts[0]
         $entry = $parts[5].Trim()
-        if ([string]::IsNullOrEmpty($entry) -or $entry.Contains(" ")) { continue }
+        if ([string]::IsNullOrEmpty($entry)) { continue }
         $match = ($entry -eq "first_stage_ramdisk" -or $entry.StartsWith("first_stage_ramdisk/") -or
                   $entry -eq "lib/modules" -or $entry.StartsWith("lib/modules/") -or
                   $entry -eq "vendor/lib/modules" -or $entry.StartsWith("vendor/lib/modules/") -or
                   $entry.StartsWith("fstab."))
         if (-not $match) { continue }
         $ftype = $perm.Substring(0, 1)
+        if ($ftype -eq "l") {
+            log "[WARNING] Skipping symlink entry in vendor_boot merge: $entry" Yellow
+            continue
+        }
+        if ($entry.Contains(" ")) { continue }
         $dirWalk = ""
         if ($ftype -eq "d") {
             $dirWalk = $entry
         } elseif ($ftype -eq "-") {
             $slash = $entry.LastIndexOf("/")
             if ($slash -gt 0) { $dirWalk = $entry.Substring(0, $slash) }
-        } elseif ($ftype -eq "l") {
-            log "[WARNING] Skipping symlink entry in vendor_boot merge: $entry" Yellow
-            continue
         } else {
             continue
         }
@@ -506,7 +508,7 @@ function Patch-TwrpRecovery {
         }
         if ($ftype -eq "-") {
             $idx++
-            $tmpF = (Join-Path $workExt "item_$idx") -replace '\\', '/'
+            $tmpF = "item_$idx"
             $mode = if ($perm.Contains("x")) { "0755" } else { "0644" }
             $extCmds.Add("extract $entry $tmpF")
             $addCmds.Add("add $mode $entry $tmpF")
@@ -529,13 +531,19 @@ function Patch-TwrpRecovery {
         return $true
     }
 
-    if ($extCmds.Count -gt 0 -and -not (& $runBatch $vendorRamdisk $extCmds (Join-Path $workRoot "ext.log"))) {
+    Push-Location $workExt
+    $extOk = ($extCmds.Count -eq 0) -or (& $runBatch $vendorRamdisk $extCmds (Join-Path $workRoot "ext.log"))
+    Pop-Location
+    if (-not $extOk) {
         log "[WARNING] Failed extracting ROM vendor_boot extras, keeping original..." Yellow
         Remove-Item $workRoot, $ofoxZip -Recurse -Force -ErrorAction SilentlyContinue
         return
     }
-    if (($dirCmds.Count -gt 0 -and -not (& $runBatch $foxCpio $dirCmds (Join-Path $workRoot "merge.log"))) -or
-        ($addCmds.Count -gt 0 -and -not (& $runBatch $foxCpio $addCmds (Join-Path $workRoot "merge.log")))) {
+    $dirsOk = ($dirCmds.Count -eq 0) -or (& $runBatch $foxCpio $dirCmds (Join-Path $workRoot "merge.log"))
+    Push-Location $workExt
+    $addsOk = ($addCmds.Count -eq 0) -or (& $runBatch $foxCpio $addCmds (Join-Path $workRoot "merge.log"))
+    Pop-Location
+    if (-not $dirsOk -or -not $addsOk) {
         log "[WARNING] Failed injecting ROM extras into OrangeFox ramdisk, keeping original..." Yellow
         Remove-Item $workRoot, $ofoxZip -Recurse -Force -ErrorAction SilentlyContinue
         return
@@ -736,7 +744,8 @@ function Rename-InstallerScripts {
         [string]$TargetDir,
         [string]$RootString
     )
-    $confText = [regex]::Replace((Get-Content -Path $ConfFile -Raw -Encoding UTF8), 'Root with idk', { param($m) $RootString })
+    $confText = [regex]::Replace((Get-Content -Path $ConfFile -Raw -Encoding UTF8), '(?m)^(\s*)"[^"]*"(\s+"boot"\s+"dtbo")', { param($m) $m.Groups[1].Value + '"' + $RootString + '"' + $m.Groups[2].Value })
+    $confText = [regex]::Replace($confText, '(?m)^ROOT_TYPE=.*', { param($m) "ROOT_TYPE=$rootType" })
     Write-Utf8NoBom -Path $ConfFile -Content ($confText -replace "`r`n", "`n")
 
     $maintainer = ""
@@ -857,7 +866,7 @@ function Rename-InstallerScripts {
         }
     }
     # Convert .sh and .bat files using busybox dos2unix
-    Get-ChildItem -Path $TargetDir -Include *.sh, *.bat -File | ForEach-Object {
+    Get-ChildItem -Path (Join-Path $TargetDir "*") -Include *.sh, *.bat -File | ForEach-Object {
         if ($_.Extension -ieq ".sh") {
             & "$busyboxPath" dos2unix $_.FullName
         }
@@ -1214,6 +1223,9 @@ if ($verifySuper -eq 1) {
                 log "[ERROR] super.img checksum mismatch detected for $pfName! Aborting." Red
                 exit 1
             }
+        } else {
+            log "[ERROR] Missing partition $pfName after super.img unpack! Aborting." Red
+            exit 1
         }
     }
     print "[SUCCESS] Checksums generated." Green
@@ -1346,7 +1358,7 @@ if (-not [string]::IsNullOrEmpty($parsedBuildDate)) {
 lognl "[SUCCESS] Auto-Installer-Forge files processing finished!" Cyan
 log "[INFO] Now, let's update configration file for this rom!`n`n" Yellow
 
-$rootType = 0
+$rootType = 5
 if (-not [string]::IsNullOrEmpty($ConfigPath) -and (Test-Path $ConfigPath)) {
     log "[INFO] using config from $ConfigPath" DarkCyan
     $rm = Select-String -Path $confFile -Pattern '^ROOT_TYPE=(\d+)'
@@ -1433,7 +1445,6 @@ Rename-InstallerScripts -ConfFile $confFile -TargetDir $targetFolderPath -RootSt
 
 log "[INFO] Cleaning up..." DarkCyan
 Remove-Item -Path $linPtZip, $winPtZip, $teeZip -Force -ErrorAction SilentlyContinue
-Remove-Item -Path $magiskDir -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item -Path $binsDir -Recurse -Force -ErrorAction SilentlyContinue
 print "[SUCCESS] Cleanup complete." Green
 

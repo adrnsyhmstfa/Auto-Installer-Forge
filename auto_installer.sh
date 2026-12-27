@@ -32,7 +32,6 @@ fi
 mkdir -p "$BIN_DIR" "$WORK_DIR"
 # echo -e "BIN_DIR=$BIN_DIR"
 # echo -e "WORK_DIR=$WORK_DIR"
-# echo -e "MAGISK_DIR=$MAGISK_DIR"
 
 log() {
     echo -e "\n[$(date +"%H:%M:%S")] $1"
@@ -161,7 +160,8 @@ download_with_fallback() {
 # Function to merge OrangeFox R12.9 (taoyao) into vendor_boot.img using in-place magiskboot cpio
 patch_twrp_recovery() {
     if [ -n "$1" ] && [ -f "$1" ]; then
-        INSTALL_TWRP=$(grep -E '^(INSTALL_ORANGEFOX|INSTALL_TWRP)=' "$1" | tail -n 1 | cut -d'=' -f2 | $BIN_DIR/busybox awk '{print $1}')
+        INSTALL_TWRP=$($BIN_DIR/busybox grep '^INSTALL_ORANGEFOX=' "$1" | $BIN_DIR/busybox tail -n 1 | $BIN_DIR/busybox cut -d'=' -f2 | $BIN_DIR/busybox awk '{print $1}')
+        [ -z "$INSTALL_TWRP" ] && INSTALL_TWRP=$($BIN_DIR/busybox grep '^INSTALL_TWRP=' "$1" | $BIN_DIR/busybox tail -n 1 | $BIN_DIR/busybox cut -d'=' -f2 | $BIN_DIR/busybox awk '{print $1}')
     fi
 
     if [ -z "$INSTALL_TWRP" ]; then
@@ -262,18 +262,18 @@ patch_twrp_recovery() {
             first_stage_ramdisk|first_stage_ramdisk/*|lib/modules|lib/modules/*|vendor/lib/modules|vendor/lib/modules/*|fstab.*) ;;
             *) continue ;;
         esac
+        ftype="${perm%"${perm#?}"}"
+        if [ "$ftype" = "l" ]; then
+            log "[WARNING] Skipping symlink entry in vendor_boot merge: $entry"
+            continue
+        fi
         case "$entry" in
             *" "*) continue ;;
         esac
-        ftype="${perm%"${perm#?}"}"
         dir_walk=""
         case "$ftype" in
             d) dir_walk="$entry" ;;
             -) dir_walk="${entry%/*}"; [ "$dir_walk" = "$entry" ] && dir_walk="" ;;
-            l)
-                log "[WARNING] Skipping symlink entry in vendor_boot merge: $entry"
-                continue
-                ;;
             *) continue ;;
         esac
         while [ -n "$dir_walk" ]; do
@@ -285,7 +285,7 @@ patch_twrp_recovery() {
         done
         if [ "$ftype" = "-" ]; then
             idx=$((idx + 1))
-            tmp_f="$WORK_EXT/item_$idx"
+            tmp_f="item_$idx"
             case "$perm" in
                 *x*) mode=0755 ;;
                 *) mode=0644 ;;
@@ -314,15 +314,15 @@ patch_twrp_recovery() {
     }
 
     local dirs_uniq="$WORK_ROOT/cpio_dirs_uniq.txt"
-    $BIN_DIR/busybox awk '!seen[$0]++' "$dirs_file" | $BIN_DIR/busybox awk '{ print length, $0 }' | sort -n | cut -d' ' -f2- > "$dirs_uniq"
+    $BIN_DIR/busybox awk '!seen[$0]++' "$dirs_file" | $BIN_DIR/busybox awk '{ print length, $0 }' | $BIN_DIR/busybox sort -n | $BIN_DIR/busybox cut -d' ' -f2- > "$dirs_uniq"
 
-    if ! run_mb_cpio_batch "$WORK_VENDOR/ramdisk.cpio" "$ext_file" "$WORK_ROOT/ext.log"; then
+    if ! (cd "$WORK_EXT" && run_mb_cpio_batch "$WORK_VENDOR/ramdisk.cpio" "$ext_file" "$WORK_ROOT/ext.log"); then
         log "[WARNING] Failed extracting ROM vendor_boot extras, keeping original..."
         $BIN_DIR/busybox rm -rf "$WORK_ROOT" "$OFOX_ZIP"
         return 0
     fi
     if ! run_mb_cpio_batch "$WORK_ROOT/fox_ramdisk.cpio" "$dirs_uniq" "$WORK_ROOT/merge.log" || \
-       ! run_mb_cpio_batch "$WORK_ROOT/fox_ramdisk.cpio" "$add_file" "$WORK_ROOT/merge.log"; then
+       ! (cd "$WORK_EXT" && run_mb_cpio_batch "$WORK_ROOT/fox_ramdisk.cpio" "$add_file" "$WORK_ROOT/merge.log"); then
         log "[WARNING] Failed injecting ROM extras into OrangeFox ramdisk, keeping original..."
         $BIN_DIR/busybox rm -rf "$WORK_ROOT" "$OFOX_ZIP"
         return 0
@@ -339,7 +339,7 @@ patch_twrp_recovery() {
     fi
 
     local NEW_SIZE
-    NEW_SIZE=$(wc -c < "$WORK_VENDOR/new-vendor_boot.img")
+    NEW_SIZE=$($BIN_DIR/busybox wc -c < "$WORK_VENDOR/new-vendor_boot.img")
     if [ "$NEW_SIZE" -gt "$MAX_VBOOT_SIZE" ]; then
         log "[ERROR] Repacked vendor_boot.img ($NEW_SIZE bytes) exceeds taoyao partition size ($MAX_VBOOT_SIZE bytes)! Keeping original."
         $BIN_DIR/busybox rm -rf "$WORK_ROOT" "$OFOX_ZIP"
@@ -1210,7 +1210,8 @@ bases_windows=(install_forge_windows.bat update_forge_windows.bat)
 
 # Update root method and maintainer safely (escape sed metacharacters)
 escaped_root=$(printf '%s\n' "$root" | $BIN_DIR/busybox sed 's/[&|\\]/\\&/g')
-$BIN_DIR/busybox sed -i "s|Root with idk|$escaped_root|g" "$CONF_FILE"
+$BIN_DIR/busybox sed -i "/^root_options_filename=(/,/^)/ s|\"[^\"]*\" \"boot\" \"dtbo\"|\"$escaped_root\" \"boot\" \"dtbo\"|" "$CONF_FILE"
+$BIN_DIR/busybox sed -i "s|^ROOT_TYPE=.*|ROOT_TYPE=${ROOT_TYPE:-5}|" "$CONF_FILE"
 for base in "${bases_linux[@]}"; do
   [ -f "$TARGET_DIR/$base" ] && \
   $BIN_DIR/busybox sed -i "s|^root=\".*\"|root=\"$escaped_root\"|" "$TARGET_DIR/$base"
@@ -1220,7 +1221,7 @@ for base in "${bases_windows[@]}"; do
   $BIN_DIR/busybox sed -i "s|^set \"root=.*\"|set \"root=$escaped_root\"|" "$TARGET_DIR/$base"
 done
 
-maintainer=$(grep '^ROM_MAINTAINER=' "$CONF_FILE" | sed -n 's/^ROM_MAINTAINER="\([^"]*\)".*/\1/p')
+maintainer=$($BIN_DIR/busybox grep '^ROM_MAINTAINER=' "$CONF_FILE" | $BIN_DIR/busybox sed -n 's/^ROM_MAINTAINER="\([^"]*\)".*/\1/p')
 escaped_maintainer=$(printf '%s\n' "$maintainer" | $BIN_DIR/busybox sed 's/[&|\\]/\\&/g')
 for base in "${bases_linux[@]}"; do
   [ -f "$TARGET_DIR/$base" ] && \
