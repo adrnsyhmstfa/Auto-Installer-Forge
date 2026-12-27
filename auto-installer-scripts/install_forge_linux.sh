@@ -4,7 +4,8 @@
 #
 # Made for flashing Android ROMs easily
 #
-cd "$(dirname "$0")"
+set -o pipefail
+cd "$(dirname "$0")" || exit 1
 
 ESC="\033"
 RED="${ESC}[91m"
@@ -13,10 +14,11 @@ GREEN="${ESC}[92m"
 RESET="${ESC}[0m"
 
 ROM_MAINTAINER="idk"
-required_files=("boot.img" "dtbo.img" "super.img" "userdata.img" "vbmeta.img" "vbmeta_system.img" "vendor_boot.img")
-root="Root with (KSU-N - Kernel SU NEXT)"
+required_files=("boot.img" "dtbo.img" "super.img" "vbmeta.img" "vbmeta_system.img" "vendor_boot.img")
+root="Without root"
 
 print_ascii() {
+# BEGIN_ASCII
     echo
     echo -e " oo       dP dP          .d8888ba  "
     echo -e "          88 88           8'    8b "
@@ -24,6 +26,7 @@ print_ascii() {
     echo -e " 88 88'   88 88888          d8P'   "
     echo -e " 88 88.  .88 88   8b.              "
     echo -e " dP  88888P8 dP    YP       oo     "
+# END_ASCII
     echo
     echo -e "This rom built by: ${ROM_MAINTAINER}"
     echo
@@ -36,6 +39,7 @@ print_note() {
     echo -e "##################################################################"
 }
 print_log_ascii() {
+# BEGIN_LOG_ASCII
     echo
     echo -e " oo       dP dP          .d8888ba  " | tee -a "$log_file"
     echo -e "          88 88           8'    8b " | tee -a "$log_file"
@@ -43,18 +47,38 @@ print_log_ascii() {
     echo -e " 88 88'   88 88888          d8P'   " | tee -a "$log_file"
     echo -e " 88 88.  .88 88   8b.              " | tee -a "$log_file"
     echo -e " dP  88888P8 dP    YP       oo     " | tee -a "$log_file"
+# END_LOG_ASCII
     echo
     echo -e "This rom built by: ${ROM_MAINTAINER}" | tee -a "$log_file"
     echo
     echo -e "Flasher/Installer by: ArKT" | tee -a "$log_file"
     echo
 }
+run_fastboot() {
+    "$fastboot" "$@" 2>&1 | tee -a "$log_file"
+    local rc="${PIPESTATUS[0]}"
+    if [ "$rc" -ne 0 ]; then
+        echo
+        echo -e "${RED}ERROR! fastboot failed (exit $rc): fastboot $*${RESET}" | tee -a "$log_file"
+        echo -e "${YELLOW}Installation aborted before rebooting to protect your device.${RESET}" | tee -a "$log_file"
+        echo
+        read -n 1 -s -r -p "Press any key to exit..."
+        exit 1
+    fi
+}
+run_fastboot_optional() {
+    "$fastboot" "$@" 2>&1 | tee -a "$log_file"
+    local rc="${PIPESTATUS[0]}"
+    if [ "$rc" -ne 0 ]; then
+        echo -e "${YELLOW}Warning: optional command failed (exit $rc): fastboot $* (continuing)${RESET}" | tee -a "$log_file"
+    fi
+}
 FlashPartition() {
     local partition="$1"
     local image="$2"
     echo -e "${YELLOW}Flashing ${partition}${RESET}" | tee -a "$log_file"
-    $fastboot flash "${partition}_a" "images/${image}" 2>&1 | tee -a "$log_file"
-    $fastboot flash "${partition}_b" "images/${image}" 2>&1 | tee -a "$log_file"
+    run_fastboot flash "${partition}_a" "images/${image}"
+    run_fastboot flash "${partition}_b" "images/${image}"
     echo
 }
 platform_tools_url="https://raw.githubusercontent.com/adrnsyhmstfa/Auto-Installer-Forge/main/files/platform-tools-latest-linux.zip"
@@ -63,18 +87,32 @@ extract_folder="bin/linux/"
 check_flag="bin/download.flag"
 download_dependencies() {
     echo
+    if ! command -v unzip &> /dev/null; then
+        echo -e "${RED}ERROR! 'unzip' is not installed. Please install unzip first.${RESET}"
+        return 1
+    fi
     echo -e "${YELLOW}Attempting to download platform tools...${RESET}"
+    local dl_ok=0
     if command -v wget &> /dev/null; then
         echo -e "Using wget to download platform tools..."
         if wget "$platform_tools_url" -O "$platform_tools_zip"; then
             echo -e "${GREEN}Download successful using wget.${RESET}"
+            dl_ok=1
         else
             echo -e "${RED}wget failed. Trying to download using curl...${RESET}"
-            curl -L "$platform_tools_url" -o "$platform_tools_zip" || echo -e "curl download failed."
         fi
     else
         echo -e "${YELLOW}wget is not installed. Trying to download using curl...${RESET}"
-        curl -L "$platform_tools_url" -o "$platform_tools_zip" || echo -e "curl download failed."
+    fi
+    if [ "$dl_ok" -eq 0 ]; then
+        if command -v curl &> /dev/null && curl -fL --retry 3 "$platform_tools_url" -o "$platform_tools_zip"; then
+            echo -e "${GREEN}Download successful using curl.${RESET}"
+            dl_ok=1
+        else
+            echo -e "${RED}Download failed.${RESET}"
+            rm -f "$platform_tools_zip"
+            return 1
+        fi
     fi
     if [ -d "$extract_folder" ]; then
         echo -e "Removing existing platform-tools directory..."
@@ -82,9 +120,14 @@ download_dependencies() {
     fi
     echo -e "Extracting platform tools..."
     mkdir -p "$extract_folder"
-    unzip -q "$platform_tools_zip" -d "$extract_folder"
-    rm "$platform_tools_zip"
+    if ! unzip -q "$platform_tools_zip" -d "$extract_folder"; then
+        echo -e "${RED}Failed to extract platform-tools zip.${RESET}"
+        rm -f "$platform_tools_zip"
+        return 1
+    fi
+    rm -f "$platform_tools_zip"
     echo "download flag." > "$check_flag"
+    return 0
 }
 print_ascii
 if [ ! -d "images" ]; then
@@ -113,15 +156,7 @@ if [ "$missing" = true ]; then
     read -n 1 -s
     exit 1
 fi
-if [ ! -d "logs" ]; then
-    mkdir -p "logs"
-fi
-if [ ! -d "bin" ]; then
-    mkdir -p "bin"
-fi
-if [ ! -d "bin/linux" ]; then
-    mkdir -p "bin/linux"
-fi
+mkdir -p "logs" "bin/linux"
 clear
 print_ascii
 get_input() {
@@ -159,8 +194,7 @@ check_fastboot() {
 if ! check_fastboot; then
   choice=$(get_input "${YELLOW}Dependency (fastboot) missing or corrupted. Download it now? ${GREEN}(Y/C): ${RESET}")
   if [[ "$choice" == "y" ]]; then
-    download_dependencies
-    if ! check_fastboot; then
+    if ! download_dependencies || ! check_fastboot; then
         echo
         echo -e "${RED}ERROR! Failed to set up fastboot properly after downloading${RESET}"
         echo -e "Installation aborted"
@@ -181,8 +215,8 @@ log_file="logs/auto-installer_log_$(date +'%Y-%m-%d_%H-%M-%S').txt"
 clear
 print_log_ascii
 echo -e "${YELLOW}Waiting for device...${RESET}" | tee -a "$log_file"
-device_pulse=$($fastboot getvar product 2>&1)
-device=$(echo "$device_pulse" | grep -oP '(?<=product: )\S+')
+device_pulse=$("$fastboot" getvar product 2>&1)
+device=$(echo "$device_pulse" | awk '/product:/{print $2; exit}' | tr -d '\r')
 if [[ "$device_pulse" == *"no link"* ]]; then
     echo
     echo -e "${YELLOW}fastboot output: $device_pulse${RESET}" | tee -a "$log_file"
@@ -205,8 +239,8 @@ if [ "$device" != "taoyao" ]; then
     read -n 1 -s -r -p "Press any key to exit..."
     exit 1
 fi
-unlocked_hope=$($fastboot getvar unlocked 2>&1)
-unlocked=$(echo "$unlocked_hope" | grep -oP '(?<=unlocked: )\S+')
+unlocked_hope=$("$fastboot" getvar unlocked 2>&1)
+unlocked=$(echo "$unlocked_hope" | awk '/unlocked:/{print $2; exit}' | tr -d '\r')
 if [ "$unlocked" != "yes" ]; then
     echo
     if [ "$unlocked" == "no" ]; then
@@ -239,7 +273,7 @@ echo
 echo -e "${RED}NOTE! - ${YELLOW}You are going to wipe your data and internal storage.${RESET}" | tee -a "$log_file"
 echo -e "${RED}NOTE! - ${YELLOW}It will delete all your files and photos stored on internal storage.${RESET}" | tee -a "$log_file"
 echo
-read -p "Do you agree? (Y/N) " choice
+read -r -p "Do you agree? (Y/N) " choice
 if [[ ! "$choice" =~ ^[Yy]$ ]]; then
     exit 0
 fi
@@ -247,59 +281,57 @@ while true; do
     echo
     echo -e "${YELLOW}Choose installation method:${RESET}" | tee -a "$log_file"
     echo
-    echo -e "${YELLOW}1.${RESET} $root"
+    echo -e "${YELLOW}1.${RESET} Install ROM (${root})"
     echo -e "${YELLOW}2.${RESET} Cancel Flashing ROM"
     echo
-    read -p "Enter option (1 or 2): " install_choice
-    install_choice=$(echo -e "$install_choice" | xargs)
+    read -r -p "Enter option (1 or 2): " install_choice
+    install_choice="${install_choice//[[:space:]]/}"
     if [[ ! "$install_choice" =~ ^[1-2]$ ]]; then
         echo -e "${RED}Invalid option, ${YELLOW}Please try again.${RESET}" | tee -a "$log_file"
         continue
     fi
     case $install_choice in
         1)
-            clear    
+            clear
             print_ascii
             print_note
             echo
-            echo -e "${YELLOW}Starting installation $root...${RESET}" | tee -a "$log_file"
-            $fastboot set_active a  2>&1 | tee -a "$log_file"
-			echo
+            echo -e "${YELLOW}Starting installation (${root})...${RESET}" | tee -a "$log_file"
+            run_fastboot set_active a
+            echo
             FlashPartition boot boot.img
             FlashPartition dtbo dtbo.img
             break
             ;;
         2)
-           exit
+            exit 0
+            ;;
     esac
 done
 clear
-echo    
+echo
 print_ascii
 print_note
 echo
 FlashPartition vendor_boot vendor_boot.img
 FlashPartition vbmeta vbmeta.img
 FlashPartition vbmeta_system vbmeta_system.img
-clear    
+clear
 print_ascii
 print_note
 echo
 echo -e "${YELLOW}Flashing super${RESET}" | tee -a "$log_file"
-$fastboot flash super images/super.img 2>&1 | tee -a "$log_file"
+run_fastboot flash super images/super.img
 echo
 echo -e "${YELLOW}Erasing metadata${RESET}" | tee -a "$log_file"
-$fastboot erase metadata 2>&1 | tee -a "$log_file"
-echo
-echo -e "${YELLOW}Flashing userdata${RESET}" | tee -a "$log_file"
-$fastboot flash userdata images/userdata.img 2>&1 | tee -a "$log_file"
+run_fastboot erase metadata
 echo
 echo -e "${YELLOW}Erasing userdata${RESET}" | tee -a "$log_file"
-$fastboot erase userdata 2>&1 | tee -a "$log_file"
+run_fastboot erase userdata
 echo
-#echo -e "${YELLOW}Erasing frp (fix)${RESET}" | tee -a "$log_file"
-$fastboot erase frp 2>&1 | tee -a "$log_file"
-$fastboot reboot 2>&1 | tee -a "$log_file"
+echo -e "${YELLOW}Erasing frp (optional)${RESET}" | tee -a "$log_file"
+run_fastboot_optional erase frp
+echorun_fastboot reboot
 echo
 echo
 print_log_ascii
@@ -307,4 +339,4 @@ echo
 echo -e "${GREEN}Installation is complete! Your device has rebooted successfully.${RESET}" | tee -a "$log_file"
 echo
 read -n 1 -s -r -p "Press any key to exit..."
-exit
+exit 0

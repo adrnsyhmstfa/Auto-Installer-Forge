@@ -275,26 +275,41 @@ package_extract_image() {
     fi
 }
 
+BLOCK_BASE=""
+resolve_block_base() {
+  local cand
+  for cand in \
+    "/dev/block/bootdevice/by-name" \
+    "/dev/block/by-name" \
+    "/dev/block/platform/soc/1d84000.ufshc/by-name"; do
+    if [ -d "$cand" ] && [ -e "$cand/super" ]; then
+      BLOCK_BASE="$cand"
+      return 0
+    fi
+  done
+  abort "Could not locate by-name block device directory!"
+}
+
 verify_device() {
-  current="$(getprop ro.product.device)"
-  if [ -z "$current" ]; then
-    current="$(getprop ro.product.vendor.device)"
-  fi
-  if [ "$current" != "$DEVICE_CODE" ]; then
-    print_exit
-    print_centered "This script is only for $DEVICE_CODE devices."
-    nl_print_centered "Your device is: $current"
-    exit 1
-  fi
+  local current="" prop
+  for prop in ro.product.device ro.product.vendor.device ro.product.odm.device ro.build.product; do
+    current="$(getprop "$prop")"
+    [ -n "$current" ] && break
+  done
+  case "$current" in
+    "$DEVICE_CODE"|"${DEVICE_CODE}_global") return 0 ;;
+  esac
+  abort "This script is only for $DEVICE_CODE devices. Your device is: ${current:-unknown}"
 }
 
 volumekey_timeout() {
   : > "$UPD_TEMP_FOLDER/events"
   : > "$UPD_TEMP_FOLDER/raw_events"
-  getevent -lc 1 2>&1 > "$UPD_TEMP_FOLDER/raw_events" &
+  getevent -lc 1 > "$UPD_TEMP_FOLDER/raw_events" 2>&1 &
   pid=$!
   sleep 1
   kill -0 $pid 2>/dev/null && kill $pid 2>/dev/null
+  wait $pid 2>/dev/null || true
   grep VOLUME "$UPD_TEMP_FOLDER/raw_events" | grep " DOWN" > "$UPD_TEMP_FOLDER/events"
   if grep -q "VOLUMEUP" "$UPD_TEMP_FOLDER/events"; then
     echo "Volume Up detected" >> "$UPD_TEMP_FOLDER/debug.log"
@@ -404,16 +419,22 @@ flash_image() {
     local partition="$2"
     local progress_start="$3"
     local progress_duration="$4"
-    local block_base="/dev/block/platform/soc/1d84000.ufshc/by-name"
+    [ -n "$BLOCK_BASE" ] || resolve_block_base
+    if [ ! -e "${BLOCK_BASE}/${partition}_a" ]; then
+        abort "Block device not found: ${BLOCK_BASE}/${partition}_a"
+    fi
+    if [ ! -e "${BLOCK_BASE}/${partition}_b" ]; then
+        abort "Block device not found: ${BLOCK_BASE}/${partition}_b"
+    fi
     ui_print "    Flashing ${image_name} image.."
     if [ "${flash_total_bytes:-0}" = "0" ] || [ ! -x "$UPD_TEMP_FOLDER/imgflash" ]; then
         aio_progress "$progress_start" 0
         aio_progress 0.10 "$progress_duration"
     fi
-    if ! package_extract_image "images/${image_name}.img" "${block_base}/${partition}_a"; then
+    if ! package_extract_image "images/${image_name}.img" "${BLOCK_BASE}/${partition}_a"; then
         abort "Failed to flash ${image_name}.img -> ${partition}_a"
     fi
-    if ! package_extract_image "images/${image_name}.img" "${block_base}/${partition}_b"; then
+    if ! package_extract_image "images/${image_name}.img" "${BLOCK_BASE}/${partition}_b"; then
         abort "Failed to flash ${image_name}.img -> ${partition}_b"
     fi
     ui_print " "
@@ -443,14 +464,8 @@ change_slot() {
 check_file() {
     local file_path="$1"
 
-    if ! 7z l "$UPD_ZIP" | grep -q " $file_path$"; then
-	    print_exit
-        print_centered " File: $file_path not found in package!"
-        print_line -
-        print_centered "Your download zip might be corrupted." 
-        print_centered "Please download again and retry."
-        nl_print_centered "if Still same issue, Post a screenshot in the group."
-        exit 1
+    if ! 7z l -slt "$UPD_ZIP" "$file_path" 2>/dev/null | tr -d '\r' | grep -Fqx "Path = $file_path"; then
+        abort "File '$file_path' not found in package! Download may be corrupted."
     fi
 }
 
@@ -458,65 +473,59 @@ check_file_and_hash() {
     local file_path="$1"
     local expected_hash="$2"
 
-    if ! 7z l "$UPD_ZIP" | grep -q " $file_path$"; then
-	    print_exit
-        print_centered " File: $file_path not found in package!"
-        print_line -
-        print_centered "Your download zip might be corrupted." 
-        print_centered "Please download again and retry."
-        nl_print_centered "if Still same issue, Post a screenshot in the group."
-        exit 1
+    if ! 7z l -slt "$UPD_ZIP" "$file_path" 2>/dev/null | tr -d '\r' | grep -Fqx "Path = $file_path"; then
+        abort "File '$file_path' not found in package! Download may be corrupted."
     fi
     local actual_hash
-    actual_hash=$(7z e -so "$UPD_ZIP" "$file_path" | bb sha1sum | bb awk '{print $1}')
+    actual_hash=$(7z e -bso0 -bsp0 -so "$UPD_ZIP" "$file_path" | bb sha1sum | bb awk '{print $1}') ||         abort "Failed to extract '$file_path' for SHA-1 verification!"
     if [ "$actual_hash" != "$expected_hash" ]; then
-	print_exit
+        print_exit
         print_centered "SHA-1 mismatch for $file_path!"
         print_line -
         print_centered "Expected SHA-1 hash:"
         print_centered "$expected_hash"
-        print_centered "current file Got:"
+        print_centered "Current file got:"
         print_centered "$actual_hash"
         print_line -
-        ln_print_centered "Your download zip might be corrupted." 
+        ln_print_centered "Your download zip might be corrupted."
         print_centered "Please download again and retry."
-        nl_print_centered "if Still same issue, Post a screenshot in the group."
+        rm -rf "$UPD_TEMP_FOLDER"
         exit 1
     fi
-    #ui_print "SHA-1 verification passed for $file_path"
-	#ui_print " "
 }
 
 flash_boot_menu() {
-  menu_options=()
-  i=0
-  while [ $i -lt ${#root_options_filename[@]} ]; do
-    num=$((i / 3 + 1))
-    label="${root_options_filename[$i]}"
-    menu_options+=("Option $num: $label")
-    i=$((i + 3))
-  done
-  cancel_index=$(( ${#root_options_filename[@]} / 3 + 1 ))
-  menu_options+=("Option $cancel_index: Cancel Flashing ROM")
-  navigate_menu_timeout "${menu_options[@]}"
-  if [ "$selection" -eq "${#menu_options[@]}" -o "$selection" -eq $((${#menu_options[@]} - 1)) ]; then
-    ui_print " "
-    ui_print "    Okay, see u soon! XD"
-    ui_print " "
-    rm -rf "$UPD_TEMP_FOLDER"
-    exit
-  fi
-  sel_index=$((selection * 3 + 1))
-  boot_img="${root_options_filename[$sel_index]}"
-  dtbo_img="${root_options_filename[$((sel_index + 1))]}"
-  for image in "$boot_img" "$dtbo_img"; do
-    if ! 7z l "$UPD_ZIP" | grep -q "images/$image.img"; then
-      print_exit
-      print_centered " File '$image.img' not found!"
-      print_centered "Please check (autoinstaller.conf) file"
-      nl_print_centered "If still same issue, post a screenshot in the group."
-      exit 1
+  local boot_img dtbo_img label
+  if [ "${#root_options_filename[@]}" -le 3 ]; then
+    label="${root_options_filename[0]}"
+    boot_img="${root_options_filename[1]}"
+    dtbo_img="${root_options_filename[2]}"
+    ui_print "    Boot mode: $label"
+  else
+    menu_options=()
+    i=0
+    while [ $i -lt ${#root_options_filename[@]} ]; do
+      num=$((i / 3 + 1))
+      label="${root_options_filename[$i]}"
+      menu_options+=("Option $num: $label")
+      i=$((i + 3))
+    done
+    cancel_index=$(( ${#root_options_filename[@]} / 3 + 1 ))
+    menu_options+=("Option $cancel_index: Cancel Flashing ROM")
+    navigate_menu_timeout "${menu_options[@]}"
+    if [ "$selection" -eq "${#menu_options[@]}" -o "$selection" -eq $((${#menu_options[@]} - 1)) ]; then
+      ui_print " "
+      ui_print "    Okay, see u soon! XD"
+      ui_print " "
+      rm -rf "$UPD_TEMP_FOLDER"
+      exit 0
     fi
+    sel_index=$((selection * 3 + 1))
+    boot_img="${root_options_filename[$sel_index]}"
+    dtbo_img="${root_options_filename[$((sel_index + 1))]}"
+  fi
+  for image in "$boot_img" "$dtbo_img"; do
+    check_file "images/$image.img"
   done
   ui_print " "
   init_flash_plan 0.30 0.98 "${boot_img}:2" "${dtbo_img}:2" $flash_parts
@@ -531,43 +540,39 @@ package_extract_file "META-INF/autoinstaller.conf" "$CONFIG_FILE" || {
     ui_print " "
     ui_print " autoinstaller Configuration file not found or empty" 
     ui_print " Make sure you have a file (autoinstaller.conf)" 
-    ui_print " it must be in "META-INF" Folder with all configration" 
+    ui_print " it must be in \"META-INF\" folder with all configuration" 
     ui_print " "
     exit 1
 }
-chmod 777 "$UPD_TEMP_FOLDER/autoinstaller.conf"
+chmod 0644 "$UPD_TEMP_FOLDER/autoinstaller.conf"
 
 package_extract_file "META-INF/com/google/android/updater-script" "$UPD_TEMP_FOLDER/updater-script" || {
     ui_print " Cannot extract updater-script. Do you have it in package?"
+    rm -rf "$UPD_TEMP_FOLDER"
     exit 1
 }
-chmod 777 "$UPD_TEMP_FOLDER/updater-script"
+chmod 0755 "$UPD_TEMP_FOLDER/updater-script"
 
-package_extract_file "META-INF/com/arkt/bootctl" "$UPD_TEMP_FOLDER/bootctl"
-chmod 0777 "$UPD_TEMP_FOLDER/bootctl"
+for tool in bootctl busybox 7zzs dmsetup make_f2fs mke2fs; do
+    package_extract_file "META-INF/com/arkt/$tool" "$UPD_TEMP_FOLDER/$tool" || {
+        ui_print " Error: failed to extract META-INF/com/arkt/$tool"
+        rm -rf "$UPD_TEMP_FOLDER"
+        exit 1
+    }
+    chmod 0755 "$UPD_TEMP_FOLDER/$tool"
+done
 if unzip -l "$UPD_ZIP" "META-INF/com/arkt/imgflash" 2>/dev/null | grep -q "META-INF/com/arkt/imgflash"; then
-    package_extract_file "META-INF/com/arkt/imgflash" "$UPD_TEMP_FOLDER/imgflash"
-    chmod 0777 "$UPD_TEMP_FOLDER/imgflash"
+    package_extract_file "META-INF/com/arkt/imgflash" "$UPD_TEMP_FOLDER/imgflash" &&         chmod 0755 "$UPD_TEMP_FOLDER/imgflash"
 fi
-package_extract_file "META-INF/com/arkt/busybox" "$UPD_TEMP_FOLDER/busybox"
-chmod 0777 "$UPD_TEMP_FOLDER/busybox"
-package_extract_file "META-INF/com/arkt/7zzs" "$UPD_TEMP_FOLDER/7zzs"
-chmod 0777 "$UPD_TEMP_FOLDER/7zzs"
-package_extract_file "META-INF/com/arkt/dmsetup" "$UPD_TEMP_FOLDER/dmsetup"
-chmod 0777 "$UPD_TEMP_FOLDER/dmsetup"
-package_extract_file "META-INF/com/arkt/make_f2fs" "$UPD_TEMP_FOLDER/make_f2fs"
-chmod 0777 "$UPD_TEMP_FOLDER/make_f2fs"
-package_extract_file "META-INF/com/arkt/mke2fs" "$UPD_TEMP_FOLDER/mke2fs"
-chmod 0777 "$UPD_TEMP_FOLDER/mke2fs"
 
 if grep -q "^#!/" "$UPD_TEMP_FOLDER/updater-script"; then
     if has_recovery_pipe; then
         echo "progress 1.0 0" >> "$UPD_INTERFACE"
     fi
     . "$UPD_TEMP_FOLDER/updater-script" "$@"
-    . "$CONFIG_FILE"
 else
     ui_print "Error: updater-script is not a shell script"
+    rm -rf "$UPD_TEMP_FOLDER"
     exit 1
 fi
 exit $?

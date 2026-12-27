@@ -6,7 +6,7 @@
 @echo off
 setlocal enabledelayedexpansion
 title Auto Installer 3.1
-cd %~dp0
+cd /d "%~dp0"
 
 for /f %%a in ('echo prompt $E ^| cmd') do set "ESC=%%a"
 set RED=%ESC%[91m
@@ -14,14 +14,14 @@ set YELLOW=%ESC%[93m
 set GREEN=%ESC%[92m
 set RESET=%ESC%[0m
 
-set ROM_MAINTAINER=idk
-set required_files=boot.img dtbo.img super.img userdata.img vbmeta.img vbmeta_system.img vendor_boot.img
-set root=Root with (KSU-N - Kernel SU NEXT)
+set "ROM_MAINTAINER=idk"
+set "required_files=boot.img dtbo.img super.img vbmeta.img vbmeta_system.img vendor_boot.img"
+set "root=Without root"
 
 CALL :print_ascii
 if not exist "images" (
     echo %RED%ERROR^^! Please extract the zip again. 'images' folder is missing.%RESET%
-	echo.
+    echo.
     echo Press any key to exit...
     pause > nul
     exit /b 1
@@ -36,24 +36,18 @@ for %%f in (%required_files%) do (
     )
 )
 if "!missing!"=="true" (
-	echo.
+    echo.
     echo %RED%Missing files: !missing_files!%RESET%
-	echo.
-	echo %RED%ERROR^^! Please extract the zip again. One or more required files are missing in the 'images' folder.%RESET%
-	echo.
+    echo.
+    echo %RED%ERROR^^! Please extract the zip again. One or more required files are missing in the 'images' folder.%RESET%
+    echo.
     echo Press any key to exit...
     pause > nul
     exit /b 1
 )
-if not exist "logs" (
-    mkdir "logs"
-)
-if not exist "bin" (
-    mkdir "bin"
-)
-if not exist "bin\windows" (
-    mkdir "bin\windows"
-)
+if not exist "logs" mkdir "logs"
+if not exist "bin" mkdir "bin"
+if not exist "bin\windows" mkdir "bin\windows"
 set "download_platform_tools_url=https://raw.githubusercontent.com/adrnsyhmstfa/Auto-Installer-Forge/main/files/platform-tools-latest-windows.zip"
 set "platform_tools_zip=bin\windows\platform-tools.zip"
 set "extract_folder=bin\windows"
@@ -112,19 +106,19 @@ if "!deps_ok!"=="true" (
 exit /b 0
 :get_input
 set "input="
-set /p input=%~1
+set /p "input=%~1"
 if "!input!"=="" (
     set "input=c"
 )
 set "first_char=!input:~0,1!"
 if /i "!first_char!"=="y" (
-    endlocal & set "%~2=y"
+    set "%~2=y"
     exit /b 0
 ) else if /i "!first_char!"=="c" (
-    endlocal & set "%~2=c"
+    set "%~2=c"
     exit /b 0
 ) else if /i "!first_char!"=="n" (
-    endlocal & set "%~2=c"
+    set "%~2=c"
     exit /b 0
 )
 echo %RED%Invalid choice.%RESET% %YELLOW%Please enter 'Y' to download or 'C' to cancel.%RESET%
@@ -139,7 +133,7 @@ call :download_file "%download_platform_tools_url%" "%platform_tools_zip%"
 if exist "%platform_tools_zip%" (
     echo.
     echo Extracting platform tools...
-    mkdir "%extract_folder%"
+    if not exist "%extract_folder%" mkdir "%extract_folder%"
     timeout /t 2 /nobreak >nul
     tar -xf "%platform_tools_zip%" -C "%extract_folder%"
     del "%platform_tools_zip%"
@@ -156,7 +150,7 @@ call :download_file "%download_tee_url%" "%tee_zip%"
 if exist "%tee_zip%" (
     echo.
     echo Extracting tee...
-    mkdir "%tee_extract_folder%"
+    if not exist "%tee_extract_folder%" mkdir "%tee_extract_folder%"
     timeout /t 2 /nobreak >nul
     tar -xf "%tee_zip%" -C "%tee_extract_folder%"
     del "%tee_zip%"
@@ -169,7 +163,10 @@ if exist "%tee_zip%" (
 echo download flag. > "%check_flag%"
 exit /b 0
 :start
-set "log_file=logs\auto-installer_log_%date:/=-%_%time::=-%.txt"
+set "ts="
+for /f %%i in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd_HH-mm-ss" 2^>nul') do set "ts=%%i"
+if not defined ts set "ts=session"
+set "log_file=logs\auto-installer_log_%ts%.txt"
 echo. > "%log_file%"
 cls
 cls
@@ -179,7 +176,7 @@ call :log "%YELLOW%Waiting for device...%RESET%"
 set "device=unknown"
 set "no_link=false"
 set "device_output="
-for /f "delims=" %%A in ('"%fastboot%" getvar product 2^>^&1') do (
+for /f "delims=" %%A in ('""%fastboot%" getvar product 2>&1"') do (
     set "line=%%A"
     set "device_output=!device_output! !line!"
     echo !line! | findstr /i /c:"no link" >nul
@@ -200,7 +197,7 @@ if "!no_link!"=="true" (
     pause > nul
     exit /b 1
 )
-if "!device!" neq "taoyao" (
+if /i "!device!" neq "taoyao" (
     echo.
     call :log "%RED%Is it taoyao?%RESET%"
     call :log "%RED%Is it really Xiaomi 12 Lite 5G?%RESET%"
@@ -213,12 +210,12 @@ if "!device!" neq "taoyao" (
     exit /b 1
 )
 set "unlocked=unknown"
-for /f "tokens=1,2" %%A in ('"%fastboot%" getvar unlocked 2^>^&1') do (
+for /f "tokens=1,2" %%A in ('""%fastboot%" getvar unlocked 2>&1"') do (
     if /i "%%A"=="unlocked:" set "unlocked=%%B"
 )
-if "!unlocked!" neq "yes" (
+if /i "!unlocked!" neq "yes" (
     echo.
-    if "!unlocked!" == "no" (
+    if /i "!unlocked!" == "no" (
         call :log "%YELLOW%Bootloader is locked.%RESET%"
     ) else (
         call :log "%YELLOW%Unknown bootloader state detected.%RESET%"
@@ -250,19 +247,20 @@ echo.
 call :log "%RED%NOTE^^^! - %YELLOW%You are going to wipe your data and internal storage.%RESET%"
 call :log "%RED%NOTE^^^! - %YELLOW%It will delete all your files and photos stored on internal storage.%RESET%"
 echo.
-set /p choice=Do you agree? (Y/N) 
-if /i "%choice%" neq "y" exit
+set /p "choice=Do you agree? (Y/N) "
+if /i "!choice!" neq "y" exit /b 0
 echo.
 :choose_method
 call :log "%YELLOW%Choose installation method:%RESET%"
 echo.
-echo %YELLOW%1.%RESET% %root%
-echo %YELLOW%2.%RESET% Cancel Flashing ROM 
+echo %YELLOW%1.%RESET% Install ROM (%root%)
+echo %YELLOW%2.%RESET% Cancel Flashing ROM
 echo.
-set /p install_choice=Enter option (1 or 2): 
+set "install_choice="
+set /p "install_choice=Enter option (1 or 2): "
 
-if "%install_choice%"=="1" goto install_default
-if "%install_choice%"=="2" exit
+if "!install_choice!"=="1" goto install_default
+if "!install_choice!"=="2" exit /b 0
 call :log "%RED%Invalid option, %YELLOW%Please try again.%RESET%"
 echo.
 goto choose_method
@@ -272,11 +270,11 @@ cls
 CALL :print_ascii
 CALL :print_note
 echo.
-call :log "%YELLOW%Starting installation %root%...%RESET%"
-%fastboot% set_active a 2>&1 | %tee% -a "%log_file%"
+call :log "%YELLOW%Starting installation (%root%)...%RESET%"
+call :RunFastboot set_active a || exit /b 1
 echo.
-CALL :FlashPartition boot boot.img
-CALL :FlashPartition dtbo dtbo.img
+CALL :FlashPartition boot boot.img || exit /b 1
+CALL :FlashPartition dtbo dtbo.img || exit /b 1
 goto common_flash
 :common_flash
 cls
@@ -285,9 +283,9 @@ echo.
 CALL :print_ascii
 CALL :print_note
 echo.
-CALL :FlashPartition vendor_boot vendor_boot.img
-CALL :FlashPartition vbmeta vbmeta.img
-CALL :FlashPartition vbmeta_system vbmeta_system.img
+CALL :FlashPartition vendor_boot vendor_boot.img || exit /b 1
+CALL :FlashPartition vbmeta vbmeta.img || exit /b 1
+CALL :FlashPartition vbmeta_system vbmeta_system.img || exit /b 1
 cls
 cls
 echo.
@@ -295,20 +293,17 @@ CALL :print_ascii
 CALL :print_note
 echo.
 call :log "%YELLOW%Flashing super%RESET%"
-%fastboot% flash super images\super.img 2>&1 | %tee% -a "%log_file%"
+call :RunFastboot flash super "images\super.img" || exit /b 1
 echo.
 call :log "%YELLOW%Erasing metadata%RESET%"
-%fastboot% erase metadata 2>&1 | %tee% -a "%log_file%"
-echo.
-call :log "%YELLOW%Flashing userdata%RESET%"
-%fastboot% flash userdata images\userdata.img 2>&1 | %tee% -a "%log_file%"
+call :RunFastboot erase metadata || exit /b 1
 echo.
 call :log "%YELLOW%Erasing userdata%RESET%"
-%fastboot% erase userdata 2>&1 | %tee% -a "%log_file%"
+call :RunFastboot erase userdata || exit /b 1
 echo.
-REM call :log "%YELLOW%Erasing frp (fix)%RESET%"
-%fastboot% erase frp 2>&1 | %tee% -a "%log_file%"
-%fastboot% reboot 2>&1 | %tee% -a "%log_file%"
+call :log "%YELLOW%Erasing frp (optional)%RESET%"
+call :RunFastbootOptional erase frp
+echo.call :RunFastboot reboot || exit /b 1
 goto finished
 :finished
 echo.
@@ -319,8 +314,9 @@ call :log "%GREEN%Installation is complete^^^! Your device has rebooted successf
 echo.
 echo Press any key to exit...
 pause > nul
-exit
+exit /b 0
 :print_ascii
+REM BEGIN_ASCII
 echo.
 echo oo       dP dP          .d8888ba  
 echo          88 88           8'    8b 
@@ -328,19 +324,21 @@ echo dP .d888b88 88  .dP          .d8'
 echo 88 88'   88 88888          d8P'   
 echo 88 88.  .88 88   8b.              
 echo dP  88888P8 dP    YP       oo     
+REM END_ASCII
 echo.
 echo This rom built by: %ROM_MAINTAINER%
 echo.
 echo Flasher/Installer by: ArKT
 echo.
-exit /b 1
+exit /b 0
 :print_note
 echo ######################################################################
 echo %YELLOW%  WARNING: Do not click on this window, as it will pause the process%RESET%
 echo %YELLOW%  Please wait, Device will auto reboot when installation is finished.%RESET%
 echo ######################################################################
-exit /b 1
+exit /b 0
 :print_log_ascii
+REM BEGIN_LOG_ASCII
 echo.
 call :log  " oo       dP dP          .d8888ba  "
 call :log  "          88 88           8'    8b "
@@ -348,25 +346,58 @@ call :log  " dP .d888b88 88  .dP          .d8' "
 call :log  " 88 88'   88 88888          d8P'   "
 call :log  " 88 88.  .88 88   8b.              "
 call :log  " dP  88888P8 dP    YP       oo     "
+REM END_LOG_ASCII
 echo.
 call :log  "This rom built by: %ROM_MAINTAINER%"
 echo.
 call :log  "Flasher/Installer by: ArKT"
 echo.
-exit /b 1
+exit /b 0
+:RunFastboot
+set "tmp_out=logs\.fb_tmp.txt"
+"%fastboot%" %* > "%tmp_out%" 2>&1
+set "fb_rc=!errorlevel!"
+if exist "%tmp_out%" (
+    type "%tmp_out%"
+    type "%tmp_out%" >> "%log_file%"
+    del "%tmp_out%" >nul 2>&1
+)
+if !fb_rc! neq 0 (
+    echo.
+    call :log "%RED%ERROR^^! fastboot failed (exit !fb_rc!): fastboot %*%RESET%"
+    call :log "%YELLOW%Installation aborted before rebooting to protect your device.%RESET%"
+    echo.
+    echo Press any key to exit...
+    pause > nul
+    exit /b !fb_rc!
+)
+exit /b 0
+:RunFastbootOptional
+set "tmp_out=logs\.fb_tmp.txt"
+"%fastboot%" %* > "%tmp_out%" 2>&1
+set "fb_rc=!errorlevel!"
+if exist "%tmp_out%" (
+    type "%tmp_out%"
+    type "%tmp_out%" >> "%log_file%"
+    del "%tmp_out%" >nul 2>&1
+)
+if !fb_rc! neq 0 (
+    call :log "%YELLOW%Warning: optional command failed (exit !fb_rc!): fastboot %* (continuing)%RESET%"
+)
+exit /b 0
 :FlashPartition
-SET partition=%1
-SET image=%2
+SET "partition=%1"
+SET "image=%2"
 call :log "%YELLOW%Flashing %partition%%RESET%"
-%fastboot% flash %partition%_a images\%image% 2>&1 | %tee% -a "%log_file%"
-%fastboot% flash %partition%_b images\%image% 2>&1 | %tee% -a "%log_file%"
+call :RunFastboot flash %partition%_a "images\%image%" || exit /b !errorlevel!
+call :RunFastboot flash %partition%_b "images\%image%" || exit /b !errorlevel!
 echo.
-exit /b 1
+exit /b 0
 :download_file
 set "url=%~1"
 set "file=%~2"
 if exist "%file%" del "%file%"
-curl -L "%url%" -o "%file%"
+curl -fL "%url%" -o "%file%"
 if exist "%file%" exit /b 0
 powershell -NoProfile -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri '%url%' -OutFile '%file%' -UseBasicParsing"
 if exist "%file%" exit /b 0
@@ -379,10 +410,10 @@ exit /b 1
 :log
 set "orig=%~1"
 set "line=%~1"
-set "line=!line:[91m=!"
-set "line=!line:[92m=!"
-set "line=!line:[93m=!"
-set "line=!line:[0m=!"
-echo %orig%
-echo !line! >> "%log_file%"
+set "line=!line: [91m=!"
+set "line=!line: [92m=!"
+set "line=!line: [93m=!"
+set "line=!line: [0m=!"
+echo(!orig!
+echo(!line!>> "%log_file%"
 goto :eof

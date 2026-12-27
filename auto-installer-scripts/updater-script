@@ -6,7 +6,7 @@
 #
 
 # ================= Load Config =================
-source "$CONFIG_FILE"
+. "$CONFIG_FILE"
 
 # ======================= UI Prints / Functions / Execution ========================
 print_line
@@ -14,6 +14,7 @@ print_ascii
 nln_print_centered "Are you ready for the $ROM_NAME?"
 print_line
 verify_device
+resolve_block_base
 ui_print " "
 ui_print " Android version: $ANDROID_VER"
 ui_print " Device: $DEVICE_NAME"
@@ -26,10 +27,10 @@ print_line
 aio_progress 0.05 0   # initialize verification progress (0.05 -> 0.28 during checksums)
 ln_print_centered "Verifying files integrity and checks"
 file_checksum
-check_file "images/super.img" 
+check_file "images/super.img"
 nln_print_centered "files Verifications Done"
 print_line
-aio_progress 0.30 0 # set progress to 30% instantly 
+aio_progress 0.30 0 # set progress to 30% instantly
 print_centered "Choose installation method:"
 if [ "$FORMAT_DEFAULT" -eq 1 ]; then
   formatask=("Option 1: Format Data (Clean Flash)" "Option 2: Don't format (Dirty Flash)")
@@ -51,8 +52,8 @@ case "$selection" in
     ;;
 esac
 print_line
-aio_progress 0.30 0 # set progress to 30% instantly 
-print_centered "Choose installation method:"
+aio_progress 0.30 0 # set progress to 30% instantly
+print_centered "Confirm ROM installation:"
 flash_parts="vendor_boot:2 vbmeta:2 vbmeta_system:2 super:1"
 flash_boot_menu
 flash_image "vendor_boot" "vendor_boot" 0.04 3
@@ -62,14 +63,17 @@ if [ "${flash_total_bytes:-0}" = "0" ] || [ ! -x "$UPD_TEMP_FOLDER/imgflash" ]; 
   aio_progress 0.99 100
 fi
 ui_print "    Flashing super image.."
-if ! package_extract_image "images/super.img" "/dev/block/platform/soc/1d84000.ufshc/by-name/super"; then
+if [ ! -e "${BLOCK_BASE}/super" ]; then
+  abort "Block device not found: ${BLOCK_BASE}/super"
+fi
+if ! package_extract_image "images/super.img" "${BLOCK_BASE}/super"; then
   abort "Failed to flash images/super.img!"
 fi
 aio_progress 0.98 0
 ui_print " "
 ui_print "    Set active boot slot a..."
 change_slot a
-aio_progress 1.0 0  
+aio_progress 1.0 0
 ui_print " "
 print_line
 print_centered "This rom built by $ROM_MAINTAINER"
@@ -86,15 +90,16 @@ if [ "$format" -eq 1 ]; then
   case "$selection" in
     0)
       print_centered "Data will be formatted."
-	  package_extract_image "images/empty_frp.img" "/dev/block/platform/soc/1d84000.ufshc/by-name/frp"
-	  for i in sdcard data; do umount -lf /$i 2>/dev/null; done
-	  "$UPD_TEMP_FOLDER/dmsetup" remove -f userdata 2>/dev/null
-	  for i in userdata metadata cust; do [ -b "/dev/block/platform/soc/1d84000.ufshc/by-name/$i" ] && umount -lf "/dev/block/platform/soc/1d84000.ufshc/by-name/$i" 2> /dev/null; done
-	  "$UPD_TEMP_FOLDER/make_f2fs" -f -g android /dev/block/platform/soc/1d84000.ufshc/by-name/userdata
-	  "$UPD_TEMP_FOLDER/mke2fs" -t ext4 -F /dev/block/platform/soc/1d84000.ufshc/by-name/metadata
-	  if [ -b /dev/block/platform/soc/1d84000.ufshc/by-name/cust ]; then
-	    "$UPD_TEMP_FOLDER/mke2fs" -t ext4 -F /dev/block/platform/soc/1d84000.ufshc/by-name/cust
-	  fi
+      if [ -e "${BLOCK_BASE}/frp" ]; then
+        7z e -bso0 -bsp0 -so "$UPD_ZIP" "images/empty_frp.img" > "${BLOCK_BASE}/frp" 2>/dev/null || ui_print " Warning: failed to clear frp"
+      fi
+      for i in sdcard data metadata; do umount -lf "/$i" 2>/dev/null; done
+      "$UPD_TEMP_FOLDER/dmsetup" remove -f userdata 2>/dev/null
+      for i in userdata metadata; do
+        [ -e "${BLOCK_BASE}/$i" ] && umount -lf "${BLOCK_BASE}/$i" 2>/dev/null
+      done
+      "$UPD_TEMP_FOLDER/make_f2fs" -f -g android -O encrypt,quota,project_quota,extra_attr,sb_checksum,verity "${BLOCK_BASE}/userdata" || abort "Failed to format userdata!"
+      "$UPD_TEMP_FOLDER/mke2fs" -t ext4 -F "${BLOCK_BASE}/metadata" || abort "Failed to format metadata!"
       ;;
     1)
       print_centered "Data formatting canceled."
@@ -104,5 +109,5 @@ fi
 print_centered "Enjoy $ROM_NAME!"
 print_line
 ui_print " "
-rm -rf $UPD_TEMP_FOLDER
-exit
+rm -rf "$UPD_TEMP_FOLDER"
+exit 0
