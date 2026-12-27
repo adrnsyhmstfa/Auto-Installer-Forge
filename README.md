@@ -17,7 +17,7 @@
   - Dynamic partition group: `qti_dynamic_partitions_a` / `qti_dynamic_partitions_b` (`9122611200` bytes, `--virtual-ab`)
   - Flashed partitions: `boot`, `dtbo`, `vendor_boot`, `vbmeta`, `vbmeta_system`, `super`
   - Dynamic by-name resolution: `/dev/block/bootdevice/by-name` → `/dev/block/by-name` → `/dev/block/platform/soc/1d84000.ufshc/by-name`
-  - Safe Clean Flash formatting for `taoyao` (`make_f2fs` with `encrypt,quota,project_quota,extra_attr,sb_checksum,verity` + `mke2fs` on `metadata`; `cust` is never touched).
+  - Recovery flashing always preserves data (Dirty Flash, no Volume-key format prompt; run **Format Data** manually in OrangeFox for Clean Flash; `cust` is never touched).
 - **Optional OrangeFox R12.9 integration (`vendor_boot.img`)**
   - Supported on **Linux (`auto_installer.sh`)**, **Windows (`auto_installer.ps1`)**, **Android ARM64 (`auto_installer`)**, and **GitHub Actions**.
   - Uses the bundled `bin/*/magiskboot` binary directly with **in-place `magiskboot cpio` merging** — preserves 100% of OrangeFox symlinks, permissions, UID/GID, and device nodes on Linux, Android, and Windows while merging the ROM's `first_stage_ramdisk`, `fstab.*`, `lib/modules`, and `vendor/lib/modules` and keeping `dtb`, `header`, and size ≤ `96 MB` (`100663296` bytes).
@@ -37,7 +37,7 @@
    - `rom_name`, `rom_maintainer`, `android_ver`, `security_patch_date`, `rom_version`
    - `install_orangefox`: choose `Yes` to integrate **OrangeFox R12.9** into `vendor_boot.img` (using `recovery_zip_url`), or `No` to keep the ROM's built-in recovery.
    - `root_type`: keep `No Root` for pure hybrid output (or choose a KSU/SukiSU manager APK if the ROM kernel already includes it).
-   - `format_default`: choose default recovery flash mode (`Dirty Flash` or `Clean Flash`).
+   - `format_default`: legacy config value (Recovery installer now always preserves data; run **Format Data** manually in OrangeFox for Clean Flash).
    - `verify_super`: choose `Yes` to extract and SHA-256 verify `super.img` (slower), or `No` (default).
 3. Click **Run workflow** and wait for completion.
 4. Download the `Auto-Installer_<rom>_FASTBOOT_RECOVERY` artifact from the workflow run.
@@ -92,8 +92,8 @@ su -c "mkdir -p /data/local/tmp/Auto-Installer-Forge && cd /data/local/tmp/Auto-
 
 1. Copy the generated package ZIP to device storage (or use `adb sideload`).
 2. Boot into Recovery (OrangeFox / TWRP).
-3. Flash the ZIP and use the Volume keys to select **Dirty / Clean Flash**. (When only a single boot image option is configured in pure hybrid mode, the redundant root/boot menu is skipped automatically.)
-4. Reboot when finished.
+3. Flash the ZIP — it verifies integrity and flashes directly while preserving data (no Volume-key format prompt).
+4. For a **Clean Flash**, run **Format Data** manually in Recovery, then reboot.
 
 ---
 
